@@ -32,7 +32,7 @@ export class FakeNative implements NativeServices {
 }
 
 /** Carga los módulos del vault del escritorio compilado con un directorio de datos temporal. */
-export function desktop(): { vault: any; crypto: any; paths: any; dist: string } {
+export function desktop(): { vault: any; crypto: any; paths: any; file: any; dist: string } {
   const dist = process.env.KP_DESKTOP_DIST || path.join(ROOT, 'dist-electron');
   const base = existsSync(path.join(dist, 'electron', 'vault')) ? path.join(dist, 'electron', 'vault') : path.join(dist, 'vault');
   if (!existsSync(path.join(base, 'index.js'))) throw new Error(`Falta el escritorio compilado en ${dist} (npm run electron:build)`);
@@ -40,6 +40,7 @@ export function desktop(): { vault: any; crypto: any; paths: any; dist: string }
     vault: require(path.join(base, 'index.js')),
     crypto: require(path.join(base, 'crypto.js')),
     paths: require(path.join(base, 'paths.js')),
+    file: require(path.join(base, 'file.js')),
     dist
   };
 }

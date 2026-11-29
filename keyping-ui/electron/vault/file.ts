@@ -3,6 +3,7 @@ import { randomUUID } from 'crypto';
 import { encryptVault, decryptVault, decryptWithKey, encryptWithKey } from './crypto';
 import { dataFile } from './paths';
 import { atomicWriteFile, atomicRename, cleanupStaleTemps, fileExists } from './fsutil';
+import { parseVaultJson as coreParseVaultJson, migrateVault, attachmentBlobs, missingAttachmentCount } from '../../core/vault-model';
 import {
   VaultData,
   VaultEntry,
@@ -44,31 +45,6 @@ export async function vaultFileExists(): Promise<boolean> {
 const MIN_TIMESTAMP_MS = new Date('2010-01-01').getTime();
 const MAX_FUTURE_DRIFT_MS = 365 * 24 * 60 * 60 * 1000; // tolerancia de 1 ano
 
-function migrate(data: any): VaultData {
-  // Migraciones de esquema al cargar para mantener compatibilidad hacia atrás.
-  const entries: VaultEntry[] = Array.isArray(data?.entries)
-    ? data.entries.filter((e: any) => e && typeof e === 'object' && !Array.isArray(e))
-    : [];
-
-  for (const e of entries) {
-    // Migracion antigua: note -> label
-    if (!e.label && (e as any).note) {
-      e.label = (e as any).note;
-      delete (e as any).note;
-    }
-    if (typeof e.id !== 'string' || !e.id) {
-      // Nunca descartar una entrada por no tener id: se le asigna uno estable a partir de ahora.
-      e.id = randomUUID();
-    }
-    if (typeof e.active === 'undefined') {
-      e.active = true;
-    }
-    // loginUrl / passwordChangeUrl pueden venir ya o no, no tocamos nada más
-  }
-
-  return { entries };
-}
-
 function isPlausibleTimestamp(ts: any, now: number): boolean {
   // Evita datos claramente corruptos (fechas imposibles o muy futuras).
   if (typeof ts !== 'number' || !Number.isFinite(ts)) return false;
@@ -85,19 +61,15 @@ function computeStatus(issues: VaultIntegrityIssue[]): VaultIntegrityStatus {
   return hasError ? 'error' : 'warn';
 }
 
+// Lectura y migraciones de esquema en el núcleo compartido (core/vault-model.ts): conserva también
+// las carpetas, plantillas y adjuntos de la 2.0.
 function parseVaultJson(json: string): VaultData {
-  let raw: any;
   try {
-    raw = JSON.parse(json);
-  } catch {
-    throw new VaultUnreadableError('invalid-json');
+    return coreParseVaultJson(json, randomUUID);
+  } catch (err: any) {
+    if (err?.code === 'VAULT_UNREADABLE') throw new VaultUnreadableError(err.reason);
+    throw err;
   }
-  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.entries)) {
-    throw new VaultUnreadableError('invalid-structure');
-  }
-  const data = migrate(raw);
-  if (typeof raw.hashVersion === 'string') data.hashVersion = raw.hashVersion;
-  return data;
 }
 
 async function readVaultFile(): Promise<Buffer | null> {
@@ -182,6 +154,32 @@ export async function recoverPendingVault(key: Buffer): Promise<'none' | 'promot
   return 'promoted';
 }
 
+/** Copia de seguridad cifrada de la bóveda 1.x, hecha antes de su primera escritura con la 2.0. */
+export const LEGACY_BACKUP_FILE = `${VAULT_FILE}.bak-1`;
+
+export function legacyBackupPath(): string {
+  return dataFile(LEGACY_BACKUP_FILE);
+}
+
+/**
+ * Copia byte a byte el archivo cifrado actual a `keyping-vault.kp.bak-1` si aún no existe.
+ * Sigue cifrada con la misma clave: se abre con la contraseña maestra vigente al hacer la copia.
+ */
+export async function backupLegacyVault(): Promise<boolean> {
+  if (await fileExists(legacyBackupPath())) return false;
+  let buf: Buffer;
+  try {
+    buf = await fs.readFile(vaultPath());
+  } catch {
+    return false;
+  }
+  await atomicWriteFile(legacyBackupPath(), buf);
+  // Comprobación: la copia es idéntica al original.
+  const copy = await fs.readFile(legacyBackupPath());
+  if (!copy.equals(buf)) throw new Error('backup-mismatch');
+  return true;
+}
+
 export async function resetVault(): Promise<void> {
   const file = vaultPath();
   try { await fs.unlink(file); } catch {}
@@ -264,7 +262,7 @@ export async function checkVaultIntegrity(): Promise<VaultIntegrityReport> {
     };
   }
 
-  const migrated = migrate(parsed);
+  const migrated = migrateVault(parsed, randomUUID);
   const now = Date.now();
   const implausibleCount = migrated.entries.reduce((acc, entry) => {
     const createdOk = isPlausibleTimestamp(entry.createdAt, now);
@@ -278,6 +276,9 @@ export async function checkVaultIntegrity(): Promise<VaultIntegrityReport> {
   if (implausibleCount > 0) {
     issues.push({ code: 'implausible-timestamps', count: implausibleCount });
   }
+  // migrateVault solo devuelve las entradas: el contenido de los adjuntos se lee del JSON original.
+  const missingAttachments = missingAttachmentCount({ entries: migrated.entries, attachments: attachmentBlobs(parsed) });
+  if (missingAttachments > 0) issues.push({ code: 'attachment-missing', count: missingAttachments });
 
   return {
     status: computeStatus(issues),

@@ -261,3 +261,29 @@
     align-items: stretch;
   }
 }
+
+.expiry-card {
+  border-color: rgba(251, 191, 36, 0.4);
+  padding: 12px 18px;
+}
+.expiry-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; .eyebrow { margin: 0; color: #fcd34d; } }
+.expiry-all { font-size: 12px; color: #93c5fd; text-decoration: none; &:hover { text-decoration: underline; } }
+.expiry-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  li { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
+  a { color: #e5e7eb; text-decoration: none; &:hover { text-decoration: underline; } }
+}
+.expiry-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: rgba(251, 191, 36, 0.16);
+  color: #fcd34d;
+  &.expired { background: rgba(248, 113, 113, 0.18); color: #fca5a5; }
+}
