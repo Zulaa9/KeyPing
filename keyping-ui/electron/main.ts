@@ -37,7 +37,6 @@ import {
   updateHistorySettings,
   getPasswordHashes,
   runStartupMigrations,
-  EntryMetaInput,
   ImportEntry,
   getCustomFieldValue,
   listFolders,
@@ -55,6 +54,7 @@ import {
   getEnvBlock,
 } from './vault';
 import type { ImportExtras } from '../core/vault-ops';
+import { ATTACHMENT_PREVIEW_MIME, metaFrom, publicFields, toPublic } from '../core/public-entry';
 import { MAX_ATTACHMENT_BYTES } from '../core/vault-ops';
 import {
   loadVault,
@@ -595,53 +595,7 @@ handle('keyping:auth:setPolicy', async (policy: unknown) => attempts.setPolicy(p
 
 /* -------------------- Vault --------------------- */
 
-const PUBLIC_FIELDS = [
-  'id', 'createdAt', 'updatedAt', 'length', 'classMask', 'label', 'loginUrl', 'passwordChangeUrl',
-  'username', 'email', 'folder', 'twoFactorEnabled', 'iconName', 'iconSource', 'detectedService',
-  'kind', 'tags', 'expiresAt', 'pinned', 'templateId', 'envName', 'attachments'
-] as const;
-
-// Lo único que sale hacia el renderer de una entrada: nunca `secret`, `hash` ni `normalized`, ni el
-// valor de los campos ocultos (se piden uno a uno al copiarlos o mostrarlos).
-function toPublic(e: any, withHistoryFields = false): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const k of PUBLIC_FIELDS) if (e[k] !== undefined) out[k] = e[k];
-  if (Array.isArray(e.customFields)) out['customFields'] = publicFields(e.customFields);
-  if (withHistoryFields) {
-    out['active'] = e.active;
-    out['previousId'] = e.previousId;
-  }
-  return out;
-}
-
-function publicFields(fields: any[]): Record<string, unknown>[] {
-  return fields.map(f => (f?.type === 'hidden'
-    ? { id: f.id, name: f.name, type: 'hidden', length: typeof f.value === 'string' ? f.value.length : 0 }
-    : { id: f.id, name: f.name, type: f.type, value: f.value }));
-}
-
-function metaFrom(args: any): EntryMetaInput {
-  const a = args && typeof args === 'object' ? args : {};
-  return {
-    label: a.label,
-    loginUrl: a.loginUrl,
-    passwordChangeUrl: a.passwordChangeUrl,
-    username: a.username,
-    email: a.email,
-    folder: a.folder,
-    twoFactorEnabled: a.twoFactorEnabled,
-    iconName: a.iconName,
-    iconSource: a.iconSource,
-    detectedService: a.detectedService,
-    kind: a.kind,
-    customFields: a.customFields,
-    tags: a.tags,
-    expiresAt: a.expiresAt,
-    pinned: a.pinned,
-    templateId: a.templateId,
-    envName: a.envName
-  };
-}
+// toPublic/metaFrom: core/public-entry.ts (los comparte la app móvil).
 
 handle('keyping:ping', () => 'pong');
 
@@ -870,7 +824,6 @@ handle('keyping:templates:list', () => listTemplates(), { unlocked: true, whenLo
 handle('keyping:templates:save', (tpl: unknown) => saveTemplate((tpl && typeof tpl === 'object' ? tpl : {}) as any), { unlocked: true });
 handle('keyping:templates:delete', (id: unknown) => deleteTemplate(asId(id)), { unlocked: true });
 
-const ATTACHMENT_PREVIEW_MIME = /^(image\/(png|jpeg|gif|webp|bmp)|text\/plain)$/;
 
 function guessMime(name: string): string {
   const ext = path.extname(name).toLowerCase();

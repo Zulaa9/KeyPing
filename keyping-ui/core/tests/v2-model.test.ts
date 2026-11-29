@@ -17,7 +17,7 @@ import type { VaultData } from '../types';
 import { withDesktopVault } from './helpers';
 
 test('folder paths: normalización y linaje', () => {
-  assert.equal(normalizeFolderPath('  Nemulo /  Idama//Facturación '), 'Nemulo/Idama/Facturación');
+  assert.equal(normalizeFolderPath('  Empresa /  Tienda//Facturación '), 'Empresa/Tienda/Facturación');
   assert.equal(normalizeFolderPath(''), '');
   assert.equal(normalizeFolderPath(undefined), '');
   assert.equal(normalizeFolderPath('Juegos'), 'Juegos');
@@ -28,26 +28,26 @@ test('folder paths: normalización y linaje', () => {
 test('folders: mover, fusionar, borrar sin perder entradas', () => {
   const v: VaultData = {
     entries: [
-      { id: '1', createdAt: 1, length: 1, classMask: 1, hash: 'h', folder: 'Nemulo/Idama' },
-      { id: '2', createdAt: 1, length: 1, classMask: 1, hash: 'h', folder: 'Nemulo/Idama/Correo', active: false },
-      { id: '3', createdAt: 1, length: 1, classMask: 1, hash: 'h', folder: 'Nemulo' },
-      { id: '4', createdAt: 1, length: 1, classMask: 1, hash: 'h', folder: 'Nemulon' }
+      { id: '1', createdAt: 1, length: 1, classMask: 1, hash: 'h', folder: 'Empresa/Tienda' },
+      { id: '2', createdAt: 1, length: 1, classMask: 1, hash: 'h', folder: 'Empresa/Tienda/Correo', active: false },
+      { id: '3', createdAt: 1, length: 1, classMask: 1, hash: 'h', folder: 'Empresa' },
+      { id: '4', createdAt: 1, length: 1, classMask: 1, hash: 'h', folder: 'Empresan' }
     ],
-    folders: ['Nemulo/Idama/Vacía', 'Otra']
+    folders: ['Empresa/Tienda/Vacía', 'Otra']
   };
-  assert.deepEqual(allFolders(v), ['Nemulo', 'Nemulo/Idama', 'Nemulo/Idama/Vacía', 'Nemulon', 'Otra']);
-  assert.throws(() => moveFolderInVault(v, 'Nemulo', 'Nemulo/Idama/X'), /folder-into-itself/);
-  const r = moveFolderInVault(v, 'Nemulo/Idama', 'Clientes/Idama');
+  assert.deepEqual(allFolders(v), ['Empresa', 'Empresa/Tienda', 'Empresa/Tienda/Vacía', 'Empresan', 'Otra']);
+  assert.throws(() => moveFolderInVault(v, 'Empresa', 'Empresa/Tienda/X'), /folder-into-itself/);
+  const r = moveFolderInVault(v, 'Empresa/Tienda', 'Clientes/Tienda');
   assert.equal(r.entries, 2); // también la versión antigua del historial
-  assert.equal(v.entries[0].folder, 'Clientes/Idama');
-  assert.equal(v.entries[1].folder, 'Clientes/Idama/Correo');
-  assert.equal(v.entries[3].folder, 'Nemulon', '«Nemulon» no está dentro de «Nemulo»');
-  assert.ok(v.folders!.includes('Clientes/Idama/Vacía'));
+  assert.equal(v.entries[0].folder, 'Clientes/Tienda');
+  assert.equal(v.entries[1].folder, 'Clientes/Tienda/Correo');
+  assert.equal(v.entries[3].folder, 'Empresan', '«Empresan» no está dentro de «Empresa»');
+  assert.ok(v.folders!.includes('Clientes/Tienda/Vacía'));
   const d = deleteFolderInVault(v, 'Clientes');
   assert.equal(d.entries, 2);
-  assert.equal(v.entries[0].folder, 'Idama');
-  assert.equal(v.entries[1].folder, 'Idama/Correo');
-  const d2 = deleteFolderInVault(v, 'Idama');
+  assert.equal(v.entries[0].folder, 'Tienda');
+  assert.equal(v.entries[1].folder, 'Tienda/Correo');
+  const d2 = deleteFolderInVault(v, 'Tienda');
   assert.equal(d2.entries, 2);
   assert.equal(v.entries[0].folder, undefined, 'raíz = sin carpeta');
   assert.equal(v.entries[1].folder, 'Correo');
@@ -81,7 +81,7 @@ test('desktop: tipos, salud solo con contraseñas, campos ocultos con historial'
   await withDesktopVault(async ({ vault }) => {
     const pwd = await vault.addPasswordToVault('Contraseña-Ficticia-1!', { label: 'Web' });
     const key = await vault.addPasswordToVault('sk_test_Contraseña-Ficticia-1!', {
-      label: 'Twilio', kind: 'apiKey', folder: ' Nemulo / Ahmed ', envName: 'TWILIO_AUTH_TOKEN', tags: ['producción', 'Producción', ' '],
+      label: 'Twilio', kind: 'apiKey', folder: ' Empresa / Barberia ', envName: 'TWILIO_AUTH_TOKEN', tags: ['producción', 'Producción', ' '],
       expiresAt: Date.UTC(2027, 0, 15),
       customFields: [
         { name: 'Panel de uso', type: 'url', value: 'https://console.twilio.example/usage' },
@@ -89,7 +89,7 @@ test('desktop: tipos, salud solo con contraseñas, campos ocultos con historial'
       ]
     });
     assert.equal(key.kind, 'apiKey');
-    assert.equal(key.folder, 'Nemulo/Ahmed');
+    assert.equal(key.folder, 'Empresa/Barberia');
     assert.deepEqual(key.tags, ['producción']);
     assert.equal(key.customFields.length, 2);
     await assert.rejects(vault.addPasswordToVault('', { kind: 'apiKey' }), /invalid-password/);
@@ -160,17 +160,17 @@ test('desktop: adjuntos cifrados, límites, huella y borrado real', async () => 
 
 test('desktop: carpetas persistentes y .env', async () => {
   await withDesktopVault(async ({ vault }) => {
-    await vault.createFolder('Nemulo/Idama/Vacía');
-    await vault.addPasswordToVault('sk-ficticia-1', { kind: 'apiKey', folder: 'Nemulo', envName: 'OPENAI_API_KEY' });
-    await vault.addPasswordToVault('tok "raro"', { kind: 'apiKey', folder: 'Nemulo/Ahmed', envName: 'TWILIO_AUTH_TOKEN' });
-    assert.deepEqual(await vault.listFolders(), ['Nemulo', 'Nemulo/Ahmed', 'Nemulo/Idama', 'Nemulo/Idama/Vacía']);
-    await vault.moveFolder('Nemulo/Idama', 'Clientes/Idama');
-    assert.deepEqual(await vault.listFolders(), ['Clientes', 'Clientes/Idama', 'Clientes/Idama/Vacía', 'Nemulo', 'Nemulo/Ahmed']);
-    const env = await vault.getEnvBlock('Nemulo', 'prueba');
+    await vault.createFolder('Empresa/Tienda/Vacía');
+    await vault.addPasswordToVault('sk-ficticia-1', { kind: 'apiKey', folder: 'Empresa', envName: 'OPENAI_API_KEY' });
+    await vault.addPasswordToVault('tok "raro"', { kind: 'apiKey', folder: 'Empresa/Barberia', envName: 'TWILIO_AUTH_TOKEN' });
+    assert.deepEqual(await vault.listFolders(), ['Empresa', 'Empresa/Barberia', 'Empresa/Tienda', 'Empresa/Tienda/Vacía']);
+    await vault.moveFolder('Empresa/Tienda', 'Clientes/Tienda');
+    assert.deepEqual(await vault.listFolders(), ['Clientes', 'Clientes/Tienda', 'Clientes/Tienda/Vacía', 'Empresa', 'Empresa/Barberia']);
+    const env = await vault.getEnvBlock('Empresa', 'prueba');
     assert.equal(env.count, 2);
     assert.equal(env.text, '# prueba\nOPENAI_API_KEY=sk-ficticia-1\nTWILIO_AUTH_TOKEN="tok \\"raro\\""\n');
-    await vault.deleteFolder('Clientes/Idama/Vacía');
-    assert.ok(!(await vault.listFolders()).includes('Clientes/Idama/Vacía'));
+    await vault.deleteFolder('Clientes/Tienda/Vacía');
+    assert.ok(!(await vault.listFolders()).includes('Clientes/Tienda/Vacía'));
   });
 });
 
@@ -181,9 +181,9 @@ test('export/import 2.0: v3 con adjuntos y carpetas; v2 si no hay nada nuevo', a
     const plain = await vault.exportVaultWithPassword('Export-Ficticio-1');
     assert.equal(plain.format, 'keyping-export-v2', 'sin funciones nuevas sigue siendo compatible con 1.x');
 
-    const e = await vault.addPasswordToVault('', { label: 'Doc', kind: 'document', folder: 'Nemulo/Idama' });
+    const e = await vault.addPasswordToVault('', { label: 'Doc', kind: 'document', folder: 'Empresa/Tienda' });
     await vault.addAttachment(e.id, { name: 'a.txt', dataBase64: Buffer.from('hola').toString('base64') });
-    await vault.createFolder('Nemulo/Vacía');
+    await vault.createFolder('Empresa/Vacía');
     payload = await vault.exportVaultWithPassword('Export-Ficticio-1');
     assert.equal(payload.format, 'keyping-export-v3');
     assert.equal(classifyImport(JSON.stringify(payload)).kind, 'master');
@@ -202,7 +202,7 @@ test('export/import 2.0: v3 con adjuntos y carpetas; v2 si no hay nada nuevo', a
       const got = await vault.getAttachmentData(d.id, d.attachments[0].id);
       assert.equal(Buffer.from(got.dataBase64, 'base64').toString(), 'hola');
     }
-    assert.ok((await vault.listFolders()).includes('Nemulo/Vacía'));
+    assert.ok((await vault.listFolders()).includes('Empresa/Vacía'));
     // Sobrescribir conserva ids
     const n = await vault.overwriteVaultWithEntries(parsed.entries, parsed.extras);
     assert.equal(n, 2);
@@ -236,4 +236,62 @@ test('migración 1.x → 2.0: copia cifrada idéntica antes de escribir, idempot
     assert.ok(existsSync(file.legacyBackupPath()));
     assert.equal((await vault.checkVaultIntegrity()).status, 'ok');
   });
+});
+
+test('móvil: alta por tipo, campos ocultos fuera de la lista y .kpenc v3 entre escritorio y móvil', async () => {
+  const { KeypingService } = await import('../keyping-service');
+  const { webCrypto } = await import('../web-crypto');
+  const { MemoryStore, FakeNative } = await import('./helpers');
+  const native = new FakeNative();
+  const svc = new KeypingService('android', new MemoryStore(), webCrypto, native);
+  await svc.authSetup('Maestra-Movil-123');
+
+  // Sin nada de 2.0 se exporta en v2 (lo abre KeyPing 1.3).
+  await svc.savePassword('Gato-Azul-77!', 'Correo', undefined, undefined, undefined, undefined, 'Personal');
+  assert.equal((await svc.exportVault('master', 'Maestra-Movil-123')).format, 'keyping-export-v2');
+
+  const key = await svc.createEntry('sk-ficticia-1', {
+    kind: 'apiKey', label: 'Proveedor', folder: 'Empresa/API', envName: 'PROVEEDOR_KEY', tags: ['produccion'],
+    customFields: [{ name: 'Uso', type: 'url', value: 'https://uso.ejemplo.test' }, { name: 'Org', type: 'hidden', value: 'org-secreta' }]
+  });
+  assert.equal(key.kind, 'apiKey');
+  const listed = (await svc.listPasswords()).find((e: any) => e.id === key.id);
+  const hidden = listed.customFields.find((f: any) => f.type === 'hidden');
+  assert.equal(hidden.value, undefined, 'el valor oculto no sale en la lista');
+  assert.equal(hidden.length, 'org-secreta'.length);
+  assert.equal(await svc.getFieldValue(key.id, hidden.id), 'org-secreta');
+  assert.equal(await svc.copyField(key.id, hidden.id), true);
+  assert.equal(native.clipboard, 'org-secreta');
+  assert.ok((await svc.listFolders()).includes('Empresa/API'));
+
+  // Editar sin campos conserva los que hay; una nota admite texto largo al cambiarla.
+  const moved = await svc.updateEntry(key.id, { folder: 'Empresa/Claves' });
+  assert.equal(moved.customFields.length, 2);
+  const note = await svc.createEntry('línea 1\nlínea 2', { kind: 'note', label: 'Códigos' });
+  const longText = 'x'.repeat(5000);
+  const note2 = await svc.updatePassword(note.id, longText);
+  assert.equal(await svc.getPassword(note2.id), longText);
+
+  // Del escritorio al móvil: .kpenc v3 con adjunto y carpeta vacía.
+  let payload: any;
+  await withDesktopVault(async ({ vault }) => {
+    const d = await vault.addPasswordToVault('', { label: 'Clave de recuperación', kind: 'document', folder: 'Empresa/Docs' });
+    await vault.addAttachment(d.id, { name: 'clave.txt', mime: 'text/plain', dataBase64: Buffer.from('123-456 (ficticia)').toString('base64') });
+    await vault.createFolder('Empresa/Vacía');
+    payload = await vault.exportVaultWithPassword('Export-Ficticio-1');
+  });
+  assert.equal(payload.format, 'keyping-export-v3');
+  const pre = await svc.parseImport(JSON.stringify(payload), 'Export-Ficticio-1');
+  assert.equal(pre.entries.length, 1);
+  await svc.importVault('merge', [{ idx: 0 }]);
+  const doc = (await svc.listPasswords()).find((e: any) => e.kind === 'document');
+  assert.ok(doc, 'documento importado');
+  const prev = await svc.previewAttachment(doc.id, doc.attachments[0].id);
+  assert.deepEqual(prev, { kind: 'text', text: '123-456 (ficticia)' });
+  assert.ok((await svc.listFolders()).includes('Empresa/Vacía'));
+
+  // Y del móvil de vuelta: ahora sí v3.
+  assert.equal((await svc.exportVault('master', 'Maestra-Movil-123')).format, 'keyping-export-v3');
+  svc.lockNow();
+  assert.equal(await svc.getFieldValue(key.id, hidden.id), null, 'bloqueado no da valores');
 });

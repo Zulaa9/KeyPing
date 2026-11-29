@@ -3,6 +3,12 @@
 import { Injectable, computed, signal } from '@angular/core';
 import { platform } from './platform/mobile-bridge';
 import { checkEntryUrl } from '../../../core/url-utils';
+import { allFolders } from '../../../core/folders';
+
+export type EntryKind = 'password' | 'apiKey' | 'note' | 'document';
+/** Campo personalizado tal como llega: los ocultos sin valor (solo su longitud). */
+export type PublicField = { id: string; name: string; type: 'text' | 'url' | 'hidden'; value?: string; length?: number };
+export type AttachmentMeta = { id: string; name: string; mime: string; size: number; sha256?: string; addedAt: number };
 
 export type Entry = {
   id: string;
@@ -19,6 +25,13 @@ export type Entry = {
   twoFactorEnabled?: boolean;
   active?: boolean;
   previousId?: string;
+  kind?: EntryKind;
+  customFields?: PublicField[];
+  attachments?: AttachmentMeta[];
+  tags?: string[];
+  expiresAt?: number;
+  pinned?: boolean;
+  envName?: string;
 };
 
 export type EntryMeta = {
@@ -29,7 +42,32 @@ export type EntryMeta = {
   passwordChangeUrl: string;
   folder: string;
   twoFactorEnabled: boolean;
+  kind?: EntryKind;
+  envName?: string;
 };
+
+export function kindOf(e: Entry | undefined): EntryKind {
+  return e?.kind || 'password';
+}
+
+/** Días hasta la caducidad (negativo si ya caducó) o null. Aviso a 30 días, como en el escritorio. */
+export function daysLeft(e: Entry, now = Date.now()): number | null {
+  if (!e.expiresAt) return null;
+  const d = new Date(now);
+  const start = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  return Math.round((e.expiresAt - start) / 86_400_000);
+}
+
+export function expiryState(e: Entry, now = Date.now()): 'expired' | 'expiring' | null {
+  const d = daysLeft(e, now);
+  if (d === null) return null;
+  return d < 0 ? 'expired' : d <= 30 ? 'expiring' : null;
+}
+
+/** «A/B/C» se muestra «A › B › C». */
+export function folderLabel(path: string | undefined): string {
+  return (path || '').split('/').filter(Boolean).join(' › ');
+}
 
 export type Phase = 'loading' | 'setup' | 'locked' | 'unlocked';
 
@@ -67,9 +105,12 @@ export class VaultStore {
   readonly entries = signal<Entry[]>([]);
   readonly loadError = signal(false);
   readonly autoLockMin = signal<number>(readAutoLock());
-  readonly folders = computed(() =>
-    [...new Set(this.entries().map(e => (e.folder || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b))
-  );
+  /** Carpetas creadas vacías (en el escritorio o aquí). */
+  readonly explicitFolders = signal<string[]>([]);
+  /** Todas las rutas de carpeta, con sus niveles intermedios («A», «A/B»...). */
+  readonly folders = computed(() => allFolders({ entries: this.entries(), folders: this.explicitFolders() }));
+  /** Solo contraseñas: lo que analiza la pestaña Salud. */
+  readonly passwords = computed(() => this.entries().filter(e => kindOf(e) === 'password'));
 
   private idleTimer?: ReturnType<typeof setTimeout>;
   private readonly lockListeners = new Set<() => void>();
@@ -120,6 +161,7 @@ export class VaultStore {
   async refresh(): Promise<void> {
     try {
       const list = (await this.svc.listPasswords()) as Entry[];
+      this.explicitFolders.set(((await this.svc.listFolders()) as string[]) || []);
       this.loadError.set(false);
       this.entries.set([...list].sort(byName));
     } catch {
@@ -135,18 +177,22 @@ export class VaultStore {
     return this.entries().find(e => e.id === id);
   }
 
-  async add(password: string, m: EntryMeta): Promise<Entry> {
-    const e = (await this.svc.savePassword(password, m.label, m.loginUrl, m.passwordChangeUrl, m.username, m.email,
-      m.folder, m.twoFactorEnabled)) as Entry;
+  async add(secret: string, m: EntryMeta): Promise<Entry> {
+    const e = (await this.svc.createEntry(secret, metaPatch(m))) as Entry;
     await this.refresh();
     return e;
   }
 
+  /** Solo cambia lo que edita el móvil: campos personalizados, adjuntos y etiquetas se conservan. */
   async updateMeta(id: string, m: EntryMeta): Promise<Entry> {
-    const e = (await this.svc.updateMeta(id, m.label, m.loginUrl, m.passwordChangeUrl, m.username, m.email, m.folder,
-      m.twoFactorEnabled)) as Entry;
+    const e = (await this.svc.updateEntry(id, metaPatch(m))) as Entry;
     await this.refresh();
     return e;
+  }
+
+  async togglePin(e: Entry): Promise<void> {
+    await this.svc.updateEntry(e.id, { pinned: !e.pinned });
+    await this.refresh();
   }
 
   /** Nueva versión de la contraseña: la anterior pasa al historial. Devuelve el id de la versión activa. */
@@ -160,6 +206,18 @@ export class VaultStore {
     await this.svc.deletePassword(id);
     await this.refresh();
   }
+}
+
+function metaPatch(m: EntryMeta): Record<string, unknown> {
+  const kind = m.kind || 'password';
+  const out: Record<string, unknown> = { label: m.label, folder: m.folder, kind };
+  // Las notas no llevan datos de acceso; lo demás se manda tal cual (vacío = quitar).
+  if (kind !== 'note') {
+    Object.assign(out, { username: m.username, email: m.email, loginUrl: m.loginUrl, passwordChangeUrl: m.passwordChangeUrl });
+  }
+  if (kind === 'password') out['twoFactorEnabled'] = m.twoFactorEnabled;
+  if (kind === 'apiKey') out['envName'] = m.envName ? m.envName : null;
+  return out;
 }
 
 /** Orden por nombre; las entradas sin nombre van al final. */

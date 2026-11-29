@@ -1,6 +1,6 @@
 // Carpetas anidadas (núcleo compartido escritorio/móvil).
 //
-// Una carpeta es una ruta de nombres separados por «/» («Nemulo/Idama/Facturación»). Cada entrada guarda
+// Una carpeta es una ruta de nombres separados por «/» («Empresa/Tienda/Facturación»). Cada entrada guarda
 // la ruta completa en `folder`, como hasta la 1.3 (que solo tenía un nivel), así que las bóvedas
 // antiguas no necesitan conversión: «Juegos» sigue siendo «Juegos». Las carpetas vacías se guardan
 // aparte en `VaultData.folders`, porque una carpeta sin entradas no aparece en ninguna entrada.
@@ -90,7 +90,7 @@ export function sanitizeFolderList(value: unknown): string[] {
 
 /**
  * Todas las carpetas de la bóveda: las explícitas, las de las entradas activas y todos sus antecesores
- * (si solo existe «Nemulo/Idama», también aparece «Nemulo»).
+ * (si solo existe «Empresa/Tienda», también aparece «Empresa»).
  */
 export function allFolders(vault: { entries: { folder?: string; active?: boolean }[]; folders?: string[] }): string[] {
   const set = new Set<string>();
