@@ -1,175 +1,229 @@
-import { Component } from '@angular/core';
+import { Component, OnInit, ViewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { NgIf, NgClass } from '@angular/common';
-import { Router } from '@angular/router';
-import { ElectronService, CheckResult } from '../../core/electron.service';
+import { NgFor, NgIf } from '@angular/common';
+import { ActivatedRoute, Router } from '@angular/router';
+import { ElectronService, EntryKind, EntryTemplate, PasswordMeta } from '../../core/electron.service';
 import { PasswordCountService } from '../../core/password-count.service';
 import { TranslatePipe } from '../../core/translate.pipe';
 import { I18nService } from '../../core/i18n.service';
 import { resolveEntryIcon } from '../../core/icons/service-icon.resolver';
-import { generatePassword } from '../../core/password-generator';
-import { checkEntryUrl } from '../../core/url-utils';
+import { EntryFormComponent, KINDS } from '../../components/entry-form/entry-form';
+import { EntryFormModel, emptyForm, patchFromForm, validateEntryForm } from '../../components/entry-form/entry-form.model';
+import { VaultSuggestions, collectSuggestions } from '../../core/vault-suggestions';
+import { BUILT_IN_TEMPLATES, BuiltInTemplate } from '../../../../core/templates';
+import { MAX_ATTACHMENT_BYTES, fileToBase64, formatBytes } from '../../core/attachments';
 
-// Mensaje de alerta mostrado tras evaluar la fortaleza de la contraseña candidata.
-type AlertMsg = { level: CheckResult['level']; title: string; message: string };
+type TemplateCard = { id: string; name: string; kind: EntryKind; builtIn: boolean; fields: { name: string; type: 'text' | 'url' | 'hidden' }[]; env?: boolean };
+type QueuedFile = { file: File; error?: string };
 
+/** Alta de un elemento: plantilla → formulario → adjuntos (se suben tras crear la entrada). */
 @Component({
   selector: 'app-add-password',
   standalone: true,
-  imports: [FormsModule, NgIf, NgClass, TranslatePipe],
+  imports: [FormsModule, NgIf, NgFor, TranslatePipe, EntryFormComponent],
   templateUrl: './add-password.html',
   styleUrls: ['./add-password.scss']
 })
-export class AddPasswordComponent {
-  // Campos del formulario de alta de credencial.
-  pwd = '';
-  label = ''; // nombre del servicio/app
-  loginUrl = '';
-  passwordChangeUrl = '';
-  email = '';
-  username = '';
-  folder = '';
-  twoFactorEnabled = false;
-  passwordError = false;
-  showPwd = false;
+export class AddPasswordComponent implements OnInit {
+  @ViewChild(EntryFormComponent) form?: EntryFormComponent;
+
+  model: EntryFormModel = emptyForm();
+  suggestions: VaultSuggestions = { folders: [], tags: [], usernames: [], emails: [], fieldNames: [] };
+  templates: TemplateCard[] = [];
+  selectedTemplate = 'builtin:login';
+  queued: QueuedFile[] = [];
   saving = false;
-  loginUrlError = false;
-  changeUrlError = false;
   saveError: string | null = null;
-  alert?: AlertMsg;
-  private timer?: any;
+  templateSaved = false;
+  readonly maxFile = MAX_ATTACHMENT_BYTES;
+  readonly formatBytes = formatBytes;
 
   constructor(
     private es: ElectronService,
     private passwordCountSvc: PasswordCountService,
     private router: Router,
+    private route: ActivatedRoute,
     private i18n: I18nService
   ) {}
 
-  // Mapea el nivel de seguridad a un color semáforo usado en la UI.
-  color(level: CheckResult['level']): string {
-    if (level === 'danger') return '#ff6b6b';
-    if (level === 'warn') return '#ffcc66';
-    return '#4cd964';
+  private t(key: string, params?: Record<string, string | number>): string {
+    return this.i18n.translate(key, params);
   }
 
-  // Ejecuta el análisis de contraseña y prepara el mensaje localizado.
-  async onCheck(): Promise<void> {
-    if (!this.pwd) {
-      this.alert = undefined;
-      return;
+  async ngOnInit(): Promise<void> {
+    const q = this.route.snapshot.queryParamMap;
+    const kind = q.get('kind') as EntryKind | null;
+    const folder = q.get('folder');
+    try {
+      const [entries, folders, userTemplates] = await Promise.all([
+        this.es.listPasswords().catch(() => [] as PasswordMeta[]),
+        this.es.listFolders().catch(() => [] as string[]),
+        this.es.listTemplates().catch(() => [] as EntryTemplate[])
+      ]);
+      this.suggestions = collectSuggestions(entries, folders);
+      this.templates = [
+        ...BUILT_IN_TEMPLATES.map(b => this.builtInCard(b)),
+        ...userTemplates.map(u => ({ id: u.id, name: u.name, kind: u.kind, builtIn: false, fields: u.fields }))
+      ];
+    } catch {
+      this.templates = BUILT_IN_TEMPLATES.map(b => this.builtInCard(b));
     }
-    const res = await this.es.checkCandidate(this.pwd);
-    const reasons = res.codes?.length
-      ? res.codes.map(c => this.t(`check.reason.${c.code}`, c.params))
-      : res.reasons;
-    const title =
-      res.level === 'danger'
-        ? this.t('add.alert.danger')
-        : res.level === 'warn'
-          ? this.t('add.alert.warn')
-          : this.t('add.alert.ok');
-    const message = reasons.length ? reasons.join(' · ') : this.t('common.noIssues');
-    this.alert = { level: res.level, title, message };
-  }
-
-  // Evita disparar una comprobación en cada pulsación para reducir ruido y carga.
-  debouncedCheck(): void {
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => this.onCheck(), 180);
-  }
-
-  // Limpia el estado de error cuando el usuario empieza a corregir la contraseña.
-  onPasswordInput(): void {
-    if (this.passwordError && this.pwd.trim()) {
-      this.passwordError = false;
+    if (kind && KINDS.includes(kind)) {
+      const match = this.templates.find(t => t.builtIn && t.kind === kind && t.id !== 'builtin:server' && t.id !== 'builtin:database' && t.id !== 'builtin:client');
+      if (match) this.applyTemplate(match);
     }
-    this.debouncedCheck();
+    if (folder) this.model.folder = folder;
   }
 
-  // Guarda la entrada resolviendo icono/servicio y refresca los contadores globales.
-  onGenerate(): void {
-    this.pwd = generatePassword();
-    this.showPwd = true;
-    this.onPasswordInput();
+  private builtInCard(b: BuiltInTemplate): TemplateCard {
+    return {
+      id: b.id,
+      name: this.t(b.nameKey),
+      kind: b.kind,
+      builtIn: true,
+      env: b.env,
+      fields: b.fields.map(f => ({ name: this.t(f.nameKey), type: f.type }))
+    };
   }
 
-  // Valida los enlaces (http/https, sin credenciales). Vacío es válido.
-  validateUrls(): boolean {
-    const bad = (v: string) => !!v.trim() && !checkEntryUrl(v).ok;
-    this.loginUrlError = bad(this.loginUrl);
-    this.changeUrlError = bad(this.passwordChangeUrl);
-    return !this.loginUrlError && !this.changeUrlError;
+  applyTemplate(tpl: TemplateCard): void {
+    this.selectedTemplate = tpl.id;
+    const keep = this.model;
+    // Conserva lo ya escrito (nombre, carpeta, secreto) y sustituye tipo y campos de la plantilla.
+    const userFields = keep.customFields.filter(f => f.value);
+    const tplFields = tpl.fields
+      .filter(f => !userFields.some(u => u.name.toLowerCase() === f.name.toLowerCase()))
+      .map(f => ({ name: f.name, type: f.type, value: '' }));
+    this.model = { ...keep, kind: tpl.kind, customFields: [...userFields, ...tplFields], templateId: tpl.id.startsWith('builtin:') ? '' : tpl.id };
+  }
+
+  async deleteTemplate(tpl: TemplateCard, ev: Event): Promise<void> {
+    ev.stopPropagation();
+    if (tpl.builtIn) return;
+    if (!confirm(this.t('tpl.deleteConfirm', { name: tpl.name }))) return;
+    await this.es.deleteTemplate(tpl.id);
+    this.templates = this.templates.filter(t => t.id !== tpl.id);
+    if (this.selectedTemplate === tpl.id) this.selectedTemplate = 'builtin:login';
+  }
+
+  /** Nombre de plantilla en edición (Electron no admite prompt()). */
+  templateName: string | null = null;
+
+  startSaveTemplate(): void {
+    this.templateName = this.model.label || '';
+  }
+
+  async saveAsTemplate(): Promise<void> {
+    const name = (this.templateName || '').trim();
+    if (!name) return;
+    this.templateName = null;
+    const saved = await this.es.saveTemplate({
+      name,
+      kind: this.model.kind,
+      fields: this.model.customFields.filter(f => f.name.trim()).map(f => ({ name: f.name.trim(), type: f.type }))
+    });
+    this.templates = [...this.templates, { id: saved.id, name: saved.name, kind: saved.kind, builtIn: false, fields: saved.fields }];
+    this.selectedTemplate = saved.id;
+    this.templateSaved = true;
+    setTimeout(() => (this.templateSaved = false), 2500);
+  }
+
+  // ---- Adjuntos en cola ----
+
+  onFilesChosen(ev: Event): void {
+    const input = ev.target as HTMLInputElement;
+    this.queueFiles(Array.from(input.files || []));
+    input.value = '';
+  }
+
+  onDrop(ev: DragEvent): void {
+    ev.preventDefault();
+    this.queueFiles(Array.from(ev.dataTransfer?.files || []));
+  }
+
+  onDragOver(ev: DragEvent): void {
+    if (ev.dataTransfer?.types?.includes('Files')) ev.preventDefault();
+  }
+
+  private queueFiles(files: File[]): void {
+    for (const file of files.slice(0, 20)) {
+      this.queued.push({ file, error: file.size > MAX_ATTACHMENT_BYTES ? this.t('att.error.tooLarge', { max: formatBytes(MAX_ATTACHMENT_BYTES) }) : undefined });
+    }
+  }
+
+  unqueue(i: number): void {
+    this.queued.splice(i, 1);
+  }
+
+  get canSave(): boolean {
+    return !this.saving && !this.queued.some(q => q.error);
   }
 
   async onSave(): Promise<void> {
     if (this.saving) return;
     this.saveError = null;
-    if (!this.pwd) {
-      this.passwordError = true;
+    const err = this.form?.validate() ?? validateEntryForm(this.model, 'create')?.error ?? null;
+    if (err) {
+      this.saveError = this.t(err);
       return;
     }
-    this.passwordError = false;
-    if (!this.validateUrls()) return;
+    if (this.queued.some(q => q.error)) {
+      this.saveError = this.t('att.error.fixQueue');
+      return;
+    }
+    if (this.model.kind === 'document' && !this.model.secret && !this.queued.length) {
+      this.saveError = this.t('form.error.docEmpty');
+      return;
+    }
 
-    const resolvedIcon = resolveEntryIcon({
-      label: this.label,
-      loginUrl: this.loginUrl,
-      passwordChangeUrl: this.passwordChangeUrl,
-      username: this.username,
-      email: this.email
+    const patch = patchFromForm(this.model);
+    const icon = resolveEntryIcon({
+      label: patch.label,
+      loginUrl: patch.loginUrl,
+      passwordChangeUrl: patch.passwordChangeUrl,
+      username: patch.username,
+      email: patch.email
     });
-
     this.saving = true;
+    let created: PasswordMeta;
     try {
-      await this.es.savePassword(
-      this.pwd,
-      this.label || undefined,
-      this.loginUrl || undefined,
-      this.passwordChangeUrl || undefined,
-      this.username || undefined,
-      this.email || undefined,
-      this.folder || undefined,
-      this.twoFactorEnabled,
-      resolvedIcon.iconName,
-      'auto',
-      resolvedIcon.serviceId
-      );
-    } catch (err) {
-      console.error('[add] save failed');
-      this.saveError = this.t(String((err as any)?.message || '').includes('invalid-url')
-        ? 'passwords.error.invalidUrl'
+      created = await this.es.createEntry(this.model.secret, {
+        ...patch,
+        iconName: icon.iconName,
+        iconSource: 'auto',
+        detectedService: icon.serviceId,
+        expiresAt: patch.expiresAt ?? undefined,
+        envName: patch.envName ?? undefined,
+        templateId: patch.templateId ?? undefined
+      });
+    } catch (e) {
+      const msg = String((e as any)?.message || '');
+      this.saveError = this.t(msg.includes('invalid-url') ? 'passwords.error.invalidUrl'
+        : msg.includes('invalid-env-name') ? 'form.error.envName'
         : 'passwords.error.saveFailed');
-      return;
-    } finally {
       this.saving = false;
+      return;
     }
 
-    // Recalcula el total mostrado en el dashboard y cabecera tras el alta.
+    // Adjuntos: la entrada ya existe; si alguno falla, se avisa y se puede añadir desde el detalle.
+    const failed: string[] = [];
+    for (const q of this.queued) {
+      try {
+        await this.es.addAttachmentData(created.id, { name: q.file.name, mime: q.file.type || undefined, dataBase64: await fileToBase64(q.file) });
+      } catch {
+        failed.push(q.file.name);
+      }
+    }
+    this.saving = false;
     await this.passwordCountSvc.refreshFromDisk();
-
-    // Restablece completamente el formulario para evitar residuos en memoria/UI.
-    this.pwd = '';
-    this.label = '';
-    this.loginUrl = '';
-    this.passwordChangeUrl = '';
-    this.username = '';
-    this.email = '';
-    this.folder = '';
-    this.twoFactorEnabled = false;
-    this.passwordError = false;
-    this.alert = undefined;
-
-    await this.router.navigate(['/passwords']);
+    this.model = emptyForm();
+    this.queued = [];
+    await this.router.navigate(['/passwords'], {
+      queryParams: { select: created.id, ...(failed.length ? { attFailed: failed.length } : {}) }
+    });
   }
 
-  // Cancela la creación y vuelve al listado sin persistir cambios.
   onCancel(): void {
     this.router.navigate(['/passwords']);
-  }
-
-  // Atajo para centralizar traducciones y simplificar plantillas/métodos.
-  private t(key: string, params?: Record<string, string | number>): string {
-    return this.i18n.translate(key, params);
   }
 }

@@ -1,0 +1,96 @@
+@use '../../shared/kp-ui';
+
+:host { display: block; container-type: inline-size; }
+
+.entry-form { display: flex; flex-direction: column; gap: 14px; }
+
+.kind-switch {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgba(148, 163, 184, 0.08);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  align-self: flex-start;
+  flex-wrap: wrap;
+}
+
+.kind-btn {
+  border: 0;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 7px;
+  cursor: pointer;
+  &:hover { background: rgba(148, 163, 184, 0.12); }
+  &.active { background: #2563eb; color: #fff; }
+  &:focus-visible { outline: 2px solid #3b82f6; }
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px 14px;
+}
+
+.span-2 { grid-column: span 2; }
+.span-3 { grid-column: 1 / -1; }
+
+.field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.label { font-size: 12px; font-weight: 600; color: #cbd5e1; }
+.hint { font-size: 11px; color: #6b7280; }
+
+.secret-row { display: flex; gap: 6px; align-items: center; }
+.secret-row .kp-input { flex: 1; }
+
+.check {
+  margin-top: 4px;
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  &.ok { border-color: rgba(52, 211, 153, 0.4); color: #6ee7b7; }
+  &.warn { border-color: rgba(251, 191, 36, 0.4); color: #fcd34d; }
+  &.danger { border-color: rgba(248, 113, 113, 0.45); color: #fca5a5; }
+  span { color: #cbd5e1; }
+}
+
+.check-inline { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #e5e7eb; }
+
+.custom-fields {
+  border-top: 1px solid rgba(148, 163, 184, 0.15);
+  padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+
+  h4 { margin: 0; font-size: 13px; color: #e5e7eb; }
+}
+
+.cf-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.cf-add { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.cf-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) 110px minmax(160px, 2fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.cf-value { display: flex; gap: 4px; align-items: center; .kp-input { flex: 1; } }
+.cf-actions { display: flex; gap: 2px; }
+.danger-text { color: #fca5a5; }
+
+// Se adapta al ancho del propio formulario (página completa o panel de detalle estrecho).
+@container (max-width: 640px) {
+  .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .span-2, .span-3 { grid-column: 1 / -1; }
+  .cf-row { grid-template-columns: minmax(0, 1fr) 90px auto; padding-bottom: 6px; border-bottom: 1px dashed rgba(148, 163, 184, 0.15); }
+  .cf-value { grid-column: 1 / -1; grid-row: 2; }
+  .cf-actions { grid-column: 3; grid-row: 1; }
+}
+@container (max-width: 420px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+}

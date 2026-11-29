@@ -92,7 +92,7 @@ export function sanitizeFolderList(value: unknown): string[] {
  * Todas las carpetas de la bóveda: las explícitas, las de las entradas activas y todos sus antecesores
  * (si solo existe «Nemulo/Idama», también aparece «Nemulo»).
  */
-export function allFolders(vault: Pick<VaultData, 'entries' | 'folders'>): string[] {
+export function allFolders(vault: { entries: { folder?: string; active?: boolean }[]; folders?: string[] }): string[] {
   const set = new Set<string>();
   const add = (p: string) => { for (const a of folderLineage(p)) set.add(a); };
   for (const f of vault.folders || []) add(normalizeFolderPath(f));
