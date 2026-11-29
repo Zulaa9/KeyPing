@@ -1,7 +1,8 @@
 // Pestaña Contraseñas: buscador fijo, carpetas en chips y filas grandes. Tocar una fila abre el detalle.
 import { ChangeDetectionStrategy, Component, Injectable, computed, inject, signal } from '@angular/core';
 import { I18n } from '../i18n';
-import { Entry, VaultStore, displayName, fold, hostOf } from '../vault';
+import { Entry, VaultStore, displayName, expiryState, fold, folderLabel, hostOf, kindOf } from '../vault';
+import { isInFolder, parentFolder } from '../../../../core/folders';
 import { Icon, Nav, Toast, avatarOf } from '../ui';
 
 /** Búsqueda y carpeta elegidas: se mantienen al volver del detalle. */
@@ -40,10 +41,16 @@ function readSort(): 'name' | 'recent' {
         spellcheck="false" enterkeyhint="search">
     </label>
     @if (store.folders().length) {
+      <!-- Carpetas por niveles: en la raíz, las de primer nivel; dentro de una, volver y sus subcarpetas. -->
       <div class="chips" role="tablist">
-        <button class="chip" role="tab" [class.on]="state.folder() === null" (click)="state.folder.set(null)">{{ i18n.t('list.all') }}</button>
-        @for (f of store.folders(); track f) {
-          <button class="chip" role="tab" [class.on]="state.folder() === f" (click)="state.folder.set(f)">{{ f }}</button>
+        @if (state.folder() === null) {
+          <button class="chip on" role="tab">{{ i18n.t('list.all') }}</button>
+        } @else {
+          <button class="chip" (click)="state.folder.set(parent())" [attr.aria-label]="i18n.t('list.up')"><kp-icon name="back" [size]="16"/>{{ parentName() }}</button>
+          <button class="chip on" role="tab">{{ leaf(state.folder()!) }}</button>
+        }
+        @for (f of childFolders(); track f) {
+          <button class="chip" role="tab" (click)="state.folder.set(f)">{{ leaf(f) }}</button>
         }
       </div>
     }
@@ -69,11 +76,18 @@ function readSort(): 'name' | 'recent' {
           <button class="row" (click)="open(e)">
             <span class="avatar" [style.--h]="avatar(e).hue">{{ avatar(e).letter }}</span>
             <span class="row-text">
-              <span class="row-title">{{ name(e) }}</span>
+              <span class="row-title">
+                @if (e.pinned) { <span class="pin" aria-hidden="true">★</span> }
+                {{ name(e) }}
+                @if (kind(e) !== 'password') { <span class="kind" [attr.data-kind]="kind(e)">{{ i18n.t('kind.' + kind(e)) }}</span> }
+                @if (expiry(e); as x) { <span class="kind" [attr.data-kind]="x">{{ i18n.t('expiry.' + x) }}</span> }
+              </span>
               @if (sub(e)) { <span class="row-sub">{{ sub(e) }}</span> }
             </span>
           </button>
-          <button class="row-copy" (click)="copy(e)" [attr.aria-label]="i18n.t('list.copy', { name: name(e) })"><kp-icon name="copy"/></button>
+          @if (e.length) {
+            <button class="row-copy" (click)="copy(e)" [attr.aria-label]="i18n.t('list.copy', { name: name(e) })"><kp-icon name="copy"/></button>
+          }
         </li>
       } @empty {
         <li class="none muted">{{ i18n.t('list.noResults', { q: state.query() }) }}</li>
@@ -89,24 +103,66 @@ export class ListScreen {
   readonly state = inject(ListState);
   private readonly toast = inject(Toast);
 
+  /** Subcarpetas directas de la carpeta actual (o las de primer nivel en la raíz). */
+  readonly childFolders = computed(() => {
+    const cur = this.state.folder();
+    const depth = cur ? cur.split('/').length + 1 : 1;
+    return this.store.folders().filter(f => f.split('/').length === depth && (!cur || isInFolder(f, cur)));
+  });
+  readonly parent = computed(() => {
+    const p = parentFolder(this.state.folder() || '');
+    return p || null;
+  });
+  readonly parentName = computed(() => (this.parent() ? this.leaf(this.parent()!) : this.i18n.t('list.all')));
+
   readonly filtered = computed(() => {
     const q = fold(this.state.query().trim());
-    const folder = this.state.folder();
+    // Con búsqueda se busca en toda la bóveda; si no, en la carpeta elegida y sus subcarpetas.
+    const folder = q ? null : this.state.folder();
+    const words = q.split(/\s+/).filter(Boolean);
     const list = this.store.entries().filter(e => {
-      if (folder !== null && (e.folder || '').trim() !== folder) return false;
-      if (!q) return true;
-      return [e.label, e.username, e.email, e.folder, hostOf(e.loginUrl), hostOf(e.passwordChangeUrl)].some(v => fold(v).includes(q));
+      if (folder !== null && !isInFolder(e.folder || '', folder)) return false;
+      if (!words.length) return true;
+      const hay = this.haystack(e);
+      return words.every(w => hay.includes(w));
     });
-    if (this.state.sort() === 'recent') return [...list].sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
-    return list;
+    const pinnedFirst = (a: Entry, b: Entry) => (a.pinned === b.pinned ? 0 : a.pinned ? -1 : 1);
+    if (this.state.sort() === 'recent') return [...list].sort((a, b) => pinnedFirst(a, b) || (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+    return [...list].sort(pinnedFirst);
   });
+
+  /** Texto en el que se busca: nombre, cuenta, webs, ruta, etiquetas, variable y campos visibles. */
+  private haystack(e: Entry): string {
+    return fold([
+      e.label, e.username, e.email, folderLabel(e.folder), e.folder, hostOf(e.loginUrl), hostOf(e.passwordChangeUrl), e.envName,
+      ...(e.tags || []),
+      ...(e.customFields || []).flatMap(f => (f.type === 'hidden' ? [f.name] : [f.name, f.value])),
+      ...(e.attachments || []).map(a => a.name)
+    ].filter(Boolean).join(' '));
+  }
+
+  leaf(path: string): string {
+    const segs = path.split('/');
+    return segs[segs.length - 1];
+  }
+
+  kind(e: Entry) {
+    return kindOf(e);
+  }
+
+  expiry(e: Entry) {
+    return expiryState(e);
+  }
 
   name(e: Entry): string {
     return displayName(e) || this.i18n.t('list.noName');
   }
 
   sub(e: Entry): string {
-    const parts = [e.username || e.email, hostOf(e.loginUrl)].filter(Boolean);
+    const parts = [e.envName || e.username || e.email, hostOf(e.loginUrl)].filter(Boolean);
+    // Fuera de su carpeta (búsqueda o vista general) se indica dónde está.
+    const cur = this.state.query().trim() ? null : this.state.folder();
+    if (e.folder && e.folder !== cur) parts.push(folderLabel(cur && isInFolder(e.folder, cur) ? e.folder.slice(cur.length + 1) : e.folder));
     return [...new Set(parts)].join(' · ');
   }
 

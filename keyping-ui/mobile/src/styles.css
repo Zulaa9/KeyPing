@@ -271,3 +271,29 @@ button.item:active { background: var(--surface-2); }
 .stat b { font-size: 20px; color: var(--text); }
 .row-sub.issue { color: var(--warn); }
 .row-sub.issue[data-level=weak] { color: var(--danger); }
+
+/* 2.0: tipos, carpetas anidadas, campos personalizados y adjuntos */
+.row-title .pin { color: var(--warn); margin-right: 4px; font-size: 14px; }
+.kind { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 7px; font-size: 11px; font-weight: 700; line-height: 18px;
+  vertical-align: 2px; background: var(--surface-2); color: var(--muted); }
+.kind[data-kind=apiKey] { background: rgb(167 139 250 / .16); color: #c4b5fd; }
+.kind[data-kind=note] { background: rgb(250 204 21 / .13); color: #fde047; }
+.kind[data-kind=document] { background: rgb(45 212 191 / .14); color: #5eead4; }
+.kind[data-kind=expiring] { background: rgb(251 191 36 / .16); color: var(--warn); }
+.kind[data-kind=expired] { background: rgb(248 113 113 / .18); color: var(--danger); }
+.hero .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.hero .tags .tag { margin-top: 0; }
+.tag.kind { margin-left: 0; vertical-align: 0; line-height: inherit; font-size: 13px; }
+.note-body { margin: 6px 0 12px; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, "SF Mono", "Roboto Mono", Menlo, monospace;
+  font-size: 15px; color: var(--muted); max-height: 50vh; overflow: auto; }
+.note-body.revealed { color: var(--text); user-select: text; }
+.secret.small-secret { font-size: 17px; white-space: pre-wrap; max-height: 40vh; overflow: auto; }
+.att-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.field textarea { width: 100%; box-sizing: border-box; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--text); font: inherit; font-size: 16px; resize: vertical; outline: none; }
+.field textarea:focus { border-color: var(--accent); }
+.segmented.three { grid-template-columns: 1fr 1fr 1fr; }
+.sheet.preview { max-height: 85dvh; overflow: auto; }
+.sheet.preview img { display: block; max-width: 100%; margin: 8px auto 0; border-radius: 10px; }
+.sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.chip kp-icon { margin-right: 2px; vertical-align: -3px; }

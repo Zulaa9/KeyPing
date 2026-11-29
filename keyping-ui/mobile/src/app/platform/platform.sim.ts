@@ -11,7 +11,7 @@ export async function installPlatform(): Promise<void> {
   let owned: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const sim = ((window as any).__kpSim = { opened: [] as string[], clipboard: null as string | null, shared: [] as string[] });
-  installMobileBridge(
+  const service = installMobileBridge(
     'mobile-sim',
     {
       read: async name => localStorage.getItem(PREFIX + name),
@@ -57,4 +57,6 @@ export async function installPlatform(): Promise<void> {
         })
     }
   );
+  // Solo en el simulador de pruebas: acceso al servicio para preparar datos ficticios.
+  (sim as any).service = service;
 }

@@ -76,7 +76,7 @@ export class HealthScreen {
   constructor() {
     // Los hashes (HMAC) se recalculan cuando cambia la lista; nunca salen las contraseñas.
     effect(() => {
-      this.store.entries();
+      this.store.passwords();
       void this.store.svc.getPasswordHashes().then(list => this.hashes.set(new Map(list.map(h => [h.id, h.hash]))));
     });
   }
@@ -93,7 +93,7 @@ export class HealthScreen {
 
   readonly counts = computed(() => {
     const c = { strong: 0, medium: 0, weak: 0, short: 0, low: 0, no2fa: 0 };
-    for (const e of this.store.entries()) {
+    for (const e of this.store.passwords()) {
       c[strength(e)]++;
       if ((e.length || 0) < 10) c.short++;
       if (variety(e.classMask || 0) < 3) c.low++;
@@ -103,7 +103,7 @@ export class HealthScreen {
   });
 
   readonly score = computed(() => {
-    const total = this.store.entries().length;
+    const total = this.store.passwords().length;
     if (!total) return 0;
     const c = this.counts();
     const pct = (n: number) => Math.round((n / total) * 100);
@@ -120,7 +120,7 @@ export class HealthScreen {
 
   readonly issues = computed<Issue[]>(() => {
     const out: Issue[] = [];
-    for (const e of this.store.entries()) {
+    for (const e of this.store.passwords()) {
       const level = strength(e);
       const reasons: string[] = [];
       let severity = 0;

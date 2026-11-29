@@ -39,30 +39,83 @@ describe('AddPasswordComponent – validación', () => {
   afterEach(() => uninstallFakeKeyping());
 
   it('no guarda si un enlace usa un esquema peligroso', async () => {
-    component.pwd = 'Secret-123456';
-    component.passwordChangeUrl = 'javascript:alert(1)';
+    component.model.secret = 'Secret-123456';
+    component.model.passwordChangeUrl = 'javascript:alert(1)';
     await component.onSave();
-    expect(component.changeUrlError).toBeTrue();
-    expect(api['savePassword']).not.toHaveBeenCalled();
+    expect(component.saveError).toBeTruthy();
+    expect(api['createEntry']).not.toHaveBeenCalled();
   });
 
   it('evita guardados dobles si se pulsa dos veces', async () => {
-    component.pwd = 'Secret-123456';
-    component.passwordChangeUrl = 'github.com/settings/security';
+    component.model.secret = 'Secret-123456';
+    component.model.passwordChangeUrl = 'github.com/settings/security';
     await Promise.all([component.onSave(), component.onSave()]);
-    expect(api['savePassword']).toHaveBeenCalledTimes(1);
+    expect(api['createEntry']).toHaveBeenCalledTimes(1);
   });
 
   it('muestra un error si el guardado falla', async () => {
-    api['savePassword'].and.rejectWith(new Error('boom'));
-    component.pwd = 'Secret-123456';
+    api['createEntry'].and.rejectWith(new Error('boom'));
+    component.model.secret = 'Secret-123456';
     await component.onSave();
     expect(component.saveError).toBeTruthy();
   });
 
-  it('el botón Generar crea una contraseña segura y la muestra', () => {
-    component.onGenerate();
-    expect(component.pwd.length).toBe(20);
-    expect(component.showPwd).toBeTrue();
+  it('una API key guarda tipo, variable de entorno, carpeta anidada y campos', async () => {
+    component.model.kind = 'apiKey';
+    component.model.label = 'Proveedor IA';
+    component.model.secret = 'sk-ficticia-123';
+    component.model.envName = 'IA_API_KEY';
+    component.model.folder = 'Proyecto/API';
+    component.model.customFields = [{ name: 'Uso de la API', type: 'url', value: 'https://uso.ejemplo.test' }];
+    await component.onSave();
+    const [secret, meta] = api['createEntry'].calls.mostRecent().args;
+    expect(secret).toBe('sk-ficticia-123');
+    expect(meta.kind).toBe('apiKey');
+    expect(meta.envName).toBe('IA_API_KEY');
+    expect(meta.folder).toBe('Proyecto/API');
+    expect(meta.customFields[0]).toEqual(jasmine.objectContaining({ name: 'Uso de la API', type: 'url' }));
+  });
+
+  it('rechaza una variable de entorno no válida', async () => {
+    component.model.kind = 'apiKey';
+    component.model.secret = 'sk-ficticia-123';
+    component.model.envName = '1-MAL';
+    await component.onSave();
+    expect(component.saveError).toBeTruthy();
+    expect(api['createEntry']).not.toHaveBeenCalled();
+  });
+
+  it('un documento necesita un adjunto o una descripción', async () => {
+    component.model.kind = 'document';
+    await component.onSave();
+    expect(component.saveError).toBeTruthy();
+    expect(api['createEntry']).not.toHaveBeenCalled();
+  });
+
+  it('los adjuntos en cola se suben después de crear el elemento', async () => {
+    component.model.kind = 'document';
+    component.model.label = 'Clave de recuperación';
+    component.queued = [{ file: new File(['ficticio'], 'clave.txt', { type: 'text/plain' }) }];
+    await component.onSave();
+    expect(api['createEntry']).toHaveBeenCalled();
+    expect(api['addAttachmentData']).toHaveBeenCalledWith('new', jasmine.objectContaining({ name: 'clave.txt', mime: 'text/plain' }));
+  });
+
+  it('aplicar la plantilla de API key añade sus campos sin perder lo escrito', async () => {
+    await component.ngOnInit();
+    component.model.label = 'Mi clave';
+    const tpl = component.templates.find(t => t.id === 'builtin:apiKey')!;
+    component.applyTemplate(tpl);
+    expect(component.model.kind).toBe('apiKey');
+    expect(component.model.label).toBe('Mi clave');
+    expect(component.model.customFields.length).toBe(3);
+  });
+
+  it('guarda una plantilla propia con un nombre escrito en la página', async () => {
+    component.model.customFields = [{ name: 'Host', type: 'text', value: 'x' }];
+    component.startSaveTemplate();
+    component.templateName = 'Mi servidor';
+    await component.saveAsTemplate();
+    expect(api['saveTemplate']).toHaveBeenCalledWith(jasmine.objectContaining({ name: 'Mi servidor', fields: [{ name: 'Host', type: 'text' }] }));
   });
 });

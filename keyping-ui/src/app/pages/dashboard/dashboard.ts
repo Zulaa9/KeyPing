@@ -4,13 +4,15 @@ import { TranslatePipe } from '../../core/translate.pipe';
 import { ElectronService, PasswordMeta } from '../../core/electron.service';
 import { I18nService } from '../../core/i18n.service';
 import pkg from '../../../../package.json';
+import { RouterLink } from '@angular/router';
+import { daysLeft, expiryState } from '../passwords/vault-view';
 
 type ActivityItem = { label: string; status: string; time: string };
 
 @Component({
   selector: 'app-dashboard',
   standalone: true,
-  imports: [TranslatePipe, NgIf, NgFor],
+  imports: [TranslatePipe, NgIf, NgFor, RouterLink],
   templateUrl: './dashboard.html',
   styleUrls: ['./dashboard.scss']
 })
@@ -31,6 +33,8 @@ export class DashboardComponent implements OnInit {
   scoreLabel = '';
   activity: ActivityItem[] = [];
   version = pkg.version ?? '—';
+  /** Elementos caducados o que caducan en los próximos 30 días, el más urgente primero. */
+  expiring: { id: string; label: string; state: 'expired' | 'expiring'; text: string }[] = [];
 
   constructor(private es: ElectronService, private i18nSvc: I18nService) {}
 
@@ -41,8 +45,11 @@ export class DashboardComponent implements OnInit {
   async loadStats(): Promise<void> {
     this.loading = true;
     try {
-      const metas = await this.es.listPasswords();
+      const all = await this.es.listPasswords();
+      // Fortaleza, 2FA y duplicadas solo tienen sentido para contraseñas.
+      const metas = all.filter(m => (m.kind || 'password') === 'password');
       this.total = metas.length;
+      this.computeExpiry(all);
       this.strong = 0;
       this.medium = 0;
       this.weak = 0;
@@ -67,12 +74,13 @@ export class DashboardComponent implements OnInit {
         if (meta.twoFactorEnabled) this.with2fa++;
         else this.no2faCount++;
 
-        if (meta.folder) folderSet.add(meta.folder);
 
         const len = meta.length || 0;
         if (len < 10) this.shortCount++;
         if (variety < 3) this.lowVarietyCount++;
       }
+
+      for (const meta of all) if (meta.folder) folderSet.add(meta.folder.split('/')[0]);
 
       // Duplicate detection via HMAC hashes — no plaintext flows to the renderer.
       this.folders = folderSet.size;
@@ -83,6 +91,18 @@ export class DashboardComponent implements OnInit {
     } finally {
       this.loading = false;
     }
+  }
+
+  private computeExpiry(all: PasswordMeta[]): void {
+    const now = Date.now();
+    this.expiring = all
+      .filter(m => expiryState(m, now) !== null)
+      .sort((a, b) => (a.expiresAt || 0) - (b.expiresAt || 0))
+      .map(m => {
+        const d = daysLeft(m, now)!;
+        const text = d < 0 ? this.i18nSvc.translate('expiry.expiredAgo', { days: -d }) : d === 0 ? this.i18nSvc.translate('expiry.today') : this.i18nSvc.translate('expiry.inDays', { days: d });
+        return { id: m.id, label: m.label || this.i18nSvc.translate('passwords.list.noLabel'), state: expiryState(m, now)!, text };
+      });
   }
 
   get scoreBadge(): 'good' | 'warn' | 'bad' {
