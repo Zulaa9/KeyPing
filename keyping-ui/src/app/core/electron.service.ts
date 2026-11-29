@@ -98,7 +98,8 @@ export type VaultIntegrityIssueCode =
   | 'decrypt-failed'
   | 'invalid-json'
   | 'invalid-structure'
-  | 'implausible-timestamps';
+  | 'implausible-timestamps'
+  | 'attachment-missing';
 
 export type VaultIntegrityIssue = {
   code: VaultIntegrityIssueCode;

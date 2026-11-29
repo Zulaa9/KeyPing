@@ -695,5 +695,6 @@
   "expiry.inDays": "Caduca en {{days}} d",
   "expiry.expiredAgo": "Caducó hace {{days}} d",
   "dashboard.expiry.title": "Caducan pronto",
-  "dashboard.expiry.all": "Ver los {{count}}"
+  "dashboard.expiry.all": "Ver los {{count}}",
+  "settings.integrity.issue.attachment-missing": "Faltan {{count}} archivos adjuntos (puede pasar si se abrió la bóveda con KeyPing 1.x). La copia keyping-vault.kp.bak-1 es de antes de 2.0."
 }

@@ -17,6 +17,7 @@ import {
   VaultUnreadableError,
   isPlausibleTimestamp,
   migrateVault,
+  missingAttachmentCount,
   parseVaultJson,
   validateSecret
 } from './vault-model';
@@ -584,6 +585,8 @@ export class KeypingService {
       return !(createdOk && updatedOk);
     }).length;
     if (implausible > 0) issues.push({ code: 'implausible-timestamps', count: implausible });
+    const missingAttachments = missingAttachmentCount(migrated);
+    if (missingAttachments > 0) issues.push({ code: 'attachment-missing', count: missingAttachments });
     return report(true, migrated.entries.length);
   }
 

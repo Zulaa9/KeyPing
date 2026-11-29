@@ -313,6 +313,16 @@ export function referencedAttachmentIds(entries: VaultEntry[]): Set<string> {
   return ids;
 }
 
+/**
+ * Adjuntos cuyo contenido no está en la bóveda. Pasa si se vuelve a KeyPing 1.x y se guarda algo: 1.x
+ * reescribe el archivo sin el bloque de adjuntos. La comprobación de integridad lo avisa.
+ */
+export function missingAttachmentCount(vault: Pick<VaultData, 'entries' | 'attachments'>): number {
+  let n = 0;
+  for (const id of referencedAttachmentIds(vault.entries)) if (!vault.attachments?.[id]) n++;
+  return n;
+}
+
 /** Quita el contenido de adjuntos que ya no usa ninguna entrada. Devuelve cuántos se han quitado. */
 export function pruneAttachments(vault: VaultData): number {
   if (!vault.attachments) return 0;

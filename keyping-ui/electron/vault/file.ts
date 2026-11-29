@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { encryptVault, decryptVault, decryptWithKey, encryptWithKey } from './crypto';
 import { dataFile } from './paths';
 import { atomicWriteFile, atomicRename, cleanupStaleTemps, fileExists } from './fsutil';
-import { parseVaultJson as coreParseVaultJson, migrateVault } from '../../core/vault-model';
+import { parseVaultJson as coreParseVaultJson, migrateVault, missingAttachmentCount } from '../../core/vault-model';
 import {
   VaultData,
   VaultEntry,
@@ -276,6 +276,8 @@ export async function checkVaultIntegrity(): Promise<VaultIntegrityReport> {
   if (implausibleCount > 0) {
     issues.push({ code: 'implausible-timestamps', count: implausibleCount });
   }
+  const missingAttachments = missingAttachmentCount(migrated);
+  if (missingAttachments > 0) issues.push({ code: 'attachment-missing', count: missingAttachments });
 
   return {
     status: computeStatus(issues),

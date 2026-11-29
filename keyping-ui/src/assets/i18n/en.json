@@ -695,5 +695,6 @@
   "expiry.inDays": "Expires in {{days}} d",
   "expiry.expiredAgo": "Expired {{days}} d ago",
   "dashboard.expiry.title": "Expiring soon",
-  "dashboard.expiry.all": "See all {{count}}"
+  "dashboard.expiry.all": "See all {{count}}",
+  "settings.integrity.issue.attachment-missing": "{{count}} attachments are missing (this can happen if the vault was opened with KeyPing 1.x). The keyping-vault.kp.bak-1 copy is from before 2.0."
 }
