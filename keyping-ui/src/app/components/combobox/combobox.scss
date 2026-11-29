@@ -1,0 +1,59 @@
+@use '../../shared/kp-ui';
+
+:host { display: block; position: relative; }
+
+.combo { position: relative; }
+.combo-input { padding-right: 28px; }
+
+.combo-clear {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 2px 4px;
+  &:hover { color: #e5e7eb; }
+}
+
+.combo-list {
+  position: absolute;
+  z-index: 50;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  max-height: 260px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: #0b1220;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 10px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+}
+
+.combo-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 13px;
+  color: #e5e7eb;
+  cursor: pointer;
+  white-space: nowrap;
+
+  &.active { background: rgba(59, 130, 246, 0.18); }
+  &.selected .combo-label { color: #93c5fd; font-weight: 600; }
+  &.none { color: #9ca3af; font-style: italic; }
+  &.create { color: #93c5fd; font-weight: 600; border-top: 1px solid rgba(148, 163, 184, 0.15); margin-top: 2px; }
+}
+
+.combo-label { overflow: hidden; text-overflow: ellipsis; }
+.combo-hint { color: #6b7280; font-size: 11px; flex-shrink: 0; }

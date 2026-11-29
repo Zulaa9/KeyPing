@@ -4,6 +4,7 @@ import {
   BrowserWindow,
   BrowserWindowConstructorOptions,
   clipboard,
+  dialog,
   ipcMain,
   IpcMainInvokeEvent,
   Menu,
@@ -37,10 +38,25 @@ import {
   updateHistorySettings,
   getPasswordHashes,
   runStartupMigrations,
-  validateSecret,
-  EntryMetaInput,
   ImportEntry,
+  getCustomFieldValue,
+  listFolders,
+  createFolder,
+  moveFolder,
+  deleteFolder,
+  listTemplates,
+  saveTemplate,
+  deleteTemplate,
+  addAttachment,
+  getAttachmentData,
+  renameAttachment,
+  removeAttachment,
+  getAttachmentUsage,
+  getEnvBlock,
 } from './vault';
+import type { ImportExtras } from '../core/vault-ops';
+import { ATTACHMENT_PREVIEW_MIME, metaFrom, publicFields, toPublic } from '../core/public-entry';
+import { MAX_ATTACHMENT_BYTES } from '../core/vault-ops';
 import {
   loadVault,
   loadVaultWithKey,
@@ -104,7 +120,7 @@ if (!app.isPackaged && process.env.KEYPING_USER_DATA_DIR) {
 
 const CLIPBOARD_TTL_MS = 20_000;
 const MAX_ID_LENGTH = 128;
-const MAX_IMPORT_TEXT = 25 * 1024 * 1024;
+const MAX_IMPORT_TEXT = 64 * 1024 * 1024; // cabe una bóveda con 25 MB de adjuntos
 // Una instalación empaquetada nunca carga un servidor de desarrollo, aunque exista la variable.
 const DEV_SERVER_URL = !app.isPackaged ? process.env.VITE_DEV_SERVER_URL : undefined;
 
@@ -539,8 +555,10 @@ handle('keyping:auth:setupFromImport', async (raw: unknown, password: unknown): 
   if (kind !== 'master') return { ok: false, reason: 'not-portable' };
 
   let entries: ImportEntry[];
+  let extras: ImportExtras | undefined;
   try {
-    entries = (await parseImportPayload(raw, password)).entries;
+    // .kpenc v2 o v3: con la 2.0 también trae carpetas, plantillas y adjuntos.
+    ({ entries, extras } = await parseImportPayload(raw, password));
   } catch (err: any) {
     const msg = String(err?.message || '');
     if (msg === 'import-wrong-password') return { ok: false, reason: 'wrong-password' };
@@ -561,7 +579,7 @@ handle('keyping:auth:setupFromImport', async (raw: unknown, password: unknown): 
   let imported = 0;
   let importFailed = false;
   try {
-    imported = await overwriteVaultWithEntries(entries);
+    imported = await overwriteVaultWithEntries(entries, extras);
   } catch (err: any) {
     // La bóveda ya existe (vacía) con la contraseña del archivo: se puede importar desde Ajustes.
     console.error('[main] import after setup failed', err?.message);
@@ -642,37 +660,7 @@ handle('keyping:auth:setPolicy', async (policy: unknown) => attempts.setPolicy(p
 
 /* -------------------- Vault --------------------- */
 
-const PUBLIC_FIELDS = [
-  'id', 'createdAt', 'updatedAt', 'length', 'classMask', 'label', 'loginUrl', 'passwordChangeUrl',
-  'username', 'email', 'folder', 'twoFactorEnabled', 'iconName', 'iconSource', 'detectedService'
-] as const;
-
-// Lo único que sale hacia el renderer de una entrada: nunca `secret`, `hash` ni `normalized`.
-function toPublic(e: any, withHistoryFields = false): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const k of PUBLIC_FIELDS) out[k] = e[k];
-  if (withHistoryFields) {
-    out['active'] = e.active;
-    out['previousId'] = e.previousId;
-  }
-  return out;
-}
-
-function metaFrom(args: any): EntryMetaInput {
-  const a = args && typeof args === 'object' ? args : {};
-  return {
-    label: a.label,
-    loginUrl: a.loginUrl,
-    passwordChangeUrl: a.passwordChangeUrl,
-    username: a.username,
-    email: a.email,
-    folder: a.folder,
-    twoFactorEnabled: a.twoFactorEnabled,
-    iconName: a.iconName,
-    iconSource: a.iconSource,
-    detectedService: a.detectedService
-  };
-}
+// toPublic/metaFrom: core/public-entry.ts (los comparte la app móvil).
 
 handle('keyping:ping', () => 'pong');
 
@@ -700,7 +688,8 @@ handle('keyping:check', (args: { pwd?: unknown }) => {
 }, { unlocked: true, whenLocked: () => ({ level: 'ok', reasons: [], codes: [] }) });
 
 handle('keyping:save', async (args: any) => {
-  const entry = await addPasswordToVault(validateSecret(args?.pwd), metaFrom(args));
+  // El núcleo valida el secreto según el tipo (contraseña, API key, nota o documento).
+  const entry = await addPasswordToVault(args?.pwd, metaFrom(args));
   return toPublic(entry);
 }, { unlocked: true });
 
@@ -747,7 +736,7 @@ handle('keyping:delete', async (args: unknown) => {
 }, { unlocked: true });
 
 handle('keyping:update', async (args: any) => {
-  const updated = await replacePasswordForEntry(idArg(args), validateSecret(args?.pwd));
+  const updated = await replacePasswordForEntry(idArg(args), args?.pwd);
   if (!updated) throw new Error('Entry not found');
   return toPublic(updated);
 }, { unlocked: true });
@@ -792,8 +781,8 @@ handle('keyping:exportVault', async (args?: { mode?: unknown; password?: unknown
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 
   if (mode === 'native') {
-    const buf = await exportEncryptedVault(includeHistory);
-    return { base64: buf.toString('base64'), filename: `keyping-vault-${stamp}.keyping`, format: 'keyping-export-v1', enc: 'native' };
+    const { buf, format } = await exportEncryptedVault(includeHistory);
+    return { base64: buf.toString('base64'), filename: `keyping-vault-${stamp}.keyping`, format, enc: 'native' };
   }
 
   if (!validPassword(args?.password)) throw new Error('Password required for export');
@@ -804,7 +793,7 @@ handle('keyping:exportVault', async (args?: { mode?: unknown; password?: unknown
 // Las entradas descifradas de un archivo de importación se quedan en el proceso principal.
 // Al renderer solo llegan los metadatos para la vista previa; al confirmar, envía qué índices
 // quiere y el proceso principal hace la importación con los secretos que ya tiene.
-type PendingImport = { entries: ImportEntry[]; source: 'encrypted' | 'plain' | 'master'; at: number };
+type PendingImport = { entries: ImportEntry[]; extras?: ImportExtras; source: 'encrypted' | 'plain' | 'master'; at: number };
 let pendingImport: PendingImport | null = null;
 const PENDING_IMPORT_TTL_MS = 30 * 60 * 1000;
 
@@ -817,15 +806,16 @@ function takePendingImport(): PendingImport {
 }
 
 function previewEntry(e: ImportEntry): Record<string, unknown> {
-  const { secret, password, pwd, hash, normalized, ...rest } = e as any;
+  const { secret, password, pwd, hash, normalized, customFields, ...rest } = e as any;
   void secret; void password; void pwd; void hash; void normalized;
+  if (Array.isArray(customFields)) rest.customFields = publicFields(customFields.filter((f: any) => f && typeof f === 'object'));
   return rest;
 }
 
 handle('keyping:parseImport', async (raw: unknown, password?: unknown) => {
   if (typeof raw !== 'string' || raw.length > MAX_IMPORT_TEXT) throw new Error('invalid-import-file');
   const parsed = await parseImportPayload(raw, validPassword(password) ? password : undefined);
-  pendingImport = parsed.requiresPassword ? null : { entries: parsed.entries, source: parsed.source, at: Date.now() };
+  pendingImport = parsed.requiresPassword ? null : { entries: parsed.entries, extras: parsed.extras, source: parsed.source, at: Date.now() };
   return {
     source: parsed.source,
     requiresPassword: parsed.requiresPassword,
@@ -839,7 +829,7 @@ handle('keyping:importVault', async (args: any) => {
   const pending = takePendingImport();
 
   if (mode === 'overwrite') {
-    const imported = await overwriteVaultWithEntries(pending.entries);
+    const imported = await overwriteVaultWithEntries(pending.entries, pending.extras);
     pendingImport = null;
     return { imported, overwritten: true };
   }
@@ -868,9 +858,140 @@ handle('keyping:importVault', async (args: any) => {
       prev = typeof prev.previousId === 'string' ? byId.get(prev.previousId) : undefined;
     }
   }
-  const imported = await mergeVaultEntries(toMerge);
+  const imported = await mergeVaultEntries(toMerge, pending.extras);
   pendingImport = null;
   return { imported, overwritten: false };
+}, { unlocked: true });
+
+/* -------------------- 2.0: campos, carpetas, plantillas, adjuntos y .env --------------------- */
+
+function strArg(value: unknown, max = 2048): string {
+  if (typeof value !== 'string' || value.length > max) throw new Error('invalid-argument');
+  return value;
+}
+
+handle('keyping:field:get', (entryId: unknown, fieldId: unknown) =>
+  getCustomFieldValue(asId(entryId), asId(fieldId)), { unlocked: true, whenLocked: () => null });
+
+handle('keyping:field:copy', async (entryId: unknown, fieldId: unknown) => {
+  const value = await getCustomFieldValue(asId(entryId), asId(fieldId));
+  if (!value) return false;
+  await copySensitiveText(value);
+  return true;
+}, { unlocked: true, whenLocked: () => false });
+
+handle('keyping:folders:list', () => listFolders(), { unlocked: true, whenLocked: () => [] });
+handle('keyping:folders:create', (path: unknown) => createFolder(strArg(path)), { unlocked: true });
+handle('keyping:folders:move', (from: unknown, to: unknown) => moveFolder(strArg(from), strArg(to)), { unlocked: true });
+handle('keyping:folders:delete', (path: unknown) => deleteFolder(strArg(path)), { unlocked: true });
+
+handle('keyping:templates:list', () => listTemplates(), { unlocked: true, whenLocked: () => [] });
+handle('keyping:templates:save', (tpl: unknown) => saveTemplate((tpl && typeof tpl === 'object' ? tpl : {}) as any), { unlocked: true });
+handle('keyping:templates:delete', (id: unknown) => deleteTemplate(asId(id)), { unlocked: true });
+
+
+function guessMime(name: string): string {
+  const ext = path.extname(name).toLowerCase();
+  const map: Record<string, string> = {
+    '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+    '.webp': 'image/webp', '.bmp': 'image/bmp', '.txt': 'text/plain', '.md': 'text/plain', '.json': 'application/json',
+    '.csv': 'text/csv', '.zip': 'application/zip', '.key': 'application/octet-stream', '.pem': 'application/x-pem-file'
+  };
+  return map[ext] || 'application/octet-stream';
+}
+
+// Elegir un archivo lo hace el proceso principal: el renderer nunca recibe rutas del disco.
+handle('keyping:attachment:pick', async (entryId: unknown) => {
+  const id = asId(entryId);
+  if (!win) return { added: [], rejected: [] };
+  const res = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] });
+  if (res.canceled) return { added: [], rejected: [] };
+  const added: unknown[] = [];
+  const rejected: { name: string; reason: string }[] = [];
+  for (const file of res.filePaths.slice(0, 20)) {
+    const name = path.basename(file);
+    try {
+      const stat = await fs.promises.stat(file);
+      if (!stat.isFile()) throw new Error('attachment-invalid');
+      if (stat.size > MAX_ATTACHMENT_BYTES) throw new Error('attachment-too-large');
+      const data = await fs.promises.readFile(file);
+      added.push(await addAttachment(id, { name, mime: guessMime(name), dataBase64: data.toString('base64') }));
+      data.fill(0);
+    } catch (err: any) {
+      rejected.push({ name, reason: typeof err?.message === 'string' && err.message.startsWith('attachment-') ? err.message : 'attachment-invalid' });
+    }
+  }
+  return { added, rejected };
+}, { unlocked: true });
+
+// Arrastrar y soltar: el renderer lee el archivo y envía su contenido (con el mismo límite).
+handle('keyping:attachment:addData', async (entryId: unknown, input: any) => {
+  const name = strArg(input?.name, 255);
+  const dataBase64 = strArg(input?.dataBase64, Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4 + 4);
+  return addAttachment(asId(entryId), { name, mime: typeof input?.mime === 'string' && input.mime ? input.mime : guessMime(name), dataBase64 });
+}, { unlocked: true });
+
+handle('keyping:attachment:save', async (entryId: unknown, attachmentId: unknown) => {
+  const found = await getAttachmentData(asId(entryId), asId(attachmentId));
+  if (!found || !win) return false;
+  const res = await dialog.showSaveDialog(win, { defaultPath: found.meta.name });
+  if (res.canceled || !res.filePath) return false;
+  const buf = Buffer.from(found.dataBase64, 'base64');
+  await fs.promises.writeFile(res.filePath, buf, { mode: 0o600 });
+  buf.fill(0);
+  return true;
+}, { unlocked: true, whenLocked: () => false });
+
+// Vista previa solo de imágenes y texto (como data: URL o texto); el resto se guarda en disco.
+handle('keyping:attachment:preview', async (entryId: unknown, attachmentId: unknown) => {
+  const found = await getAttachmentData(asId(entryId), asId(attachmentId));
+  if (!found || !ATTACHMENT_PREVIEW_MIME.test(found.meta.mime)) return null;
+  if (found.meta.mime === 'text/plain') {
+    return { kind: 'text', text: Buffer.from(found.dataBase64, 'base64').toString('utf8') };
+  }
+  return { kind: 'image', dataUrl: `data:${found.meta.mime};base64,${found.dataBase64}` };
+}, { unlocked: true, whenLocked: () => null });
+
+handle('keyping:attachment:rename', (entryId: unknown, attachmentId: unknown, name: unknown) =>
+  renameAttachment(asId(entryId), asId(attachmentId), strArg(name, 255)), { unlocked: true });
+handle('keyping:attachment:remove', (entryId: unknown, attachmentId: unknown) =>
+  removeAttachment(asId(entryId), asId(attachmentId)), { unlocked: true });
+handle('keyping:attachment:usage', () => getAttachmentUsage(), { unlocked: true });
+
+// «Copiar carpeta como .env»: pide de nuevo la contraseña maestra porque saca muchas claves de golpe.
+async function verifyMasterForEnv(password: unknown): Promise<void> {
+  if (!validPassword(password)) throw new Error('env-password-required');
+  if (attempts.isCoolingDown()) throw new Error('env-cooldown');
+  const key = await verifyPasswordAndDeriveKey(password);
+  if (!key) {
+    attempts.recordFailure();
+    throw new Error('env-wrong-password');
+  }
+  key.fill(0);
+}
+
+// Resumen sin valores: qué variables saldrían (para mostrarlo antes de pedir la contraseña).
+handle('keyping:env:preview', async (folder: unknown) => {
+  const block = await getEnvBlock(strArg(folder));
+  return { names: block.names, duplicates: block.duplicates, skipped: block.skipped };
+}, { unlocked: true });
+
+handle('keyping:env:copy', async (folder: unknown, password: unknown) => {
+  await verifyMasterForEnv(password);
+  const block = await getEnvBlock(strArg(folder), `KeyPing · ${strArg(folder) || '/'}`);
+  if (!block.count) return { count: 0 };
+  await copySensitiveText(block.text);
+  return { count: block.count, duplicates: block.duplicates };
+}, { unlocked: true });
+
+handle('keyping:env:save', async (folder: unknown, password: unknown) => {
+  await verifyMasterForEnv(password);
+  const block = await getEnvBlock(strArg(folder), `KeyPing · ${strArg(folder) || '/'}`);
+  if (!block.count || !win) return { count: 0, saved: false };
+  const res = await dialog.showSaveDialog(win, { defaultPath: '.env', showHiddenFiles: true } as any);
+  if (res.canceled || !res.filePath) return { count: block.count, saved: false };
+  await fs.promises.writeFile(res.filePath, block.text, { mode: 0o600 });
+  return { count: block.count, saved: true, duplicates: block.duplicates };
 }, { unlocked: true });
 
 handle('window:minimize', () => { win?.minimize(); });

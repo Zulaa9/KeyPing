@@ -1,7 +1,7 @@
 {
   "name": "keyping-ui",
   "desktopName": "KeyPing.desktop",
-  "version": "1.3.1",
+  "version": "2.0.0",
   "private": true,
   "description": "KeyPing - desktop app that detects reused or similar passwords locally (Angular + Electron, offline).",
   "author": "Unax Zulaika Fuente (Zulaa9)",
@@ -29,7 +29,7 @@
     "build:mobile-sim": "ng build keyping-mobile --configuration sim",
     "android:apk": "npm run build:mobile && cd android && ./gradlew assembleDebug",
     "android:release": "node scripts/android-release.mjs",
-    "test:mobile-e2e": "npm run build:mobile-sim && node e2e/mobile/mobile-flow.cjs",
+    "test:mobile-e2e": "npm run build:mobile-sim && node e2e/mobile/mobile-flow.cjs && node e2e/mobile/mobile-v2-flow.cjs",
     "test:core": "npm run electron:build && tsc -p core/tsconfig.json && node --test \"dist-core-tests/core/tests/**/*.test.js\"",
     "watch": "ng build --watch --configuration development",
     "update:keygen": "node scripts/update-signing.mjs keygen",

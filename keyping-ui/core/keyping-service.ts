@@ -17,25 +17,29 @@ import {
   VaultUnreadableError,
   isPlausibleTimestamp,
   migrateVault,
+  attachmentBlobs,
+  missingAttachmentCount,
   parseVaultJson,
   validateSecret
 } from './vault-model';
 import {
   EXPORT_EXTENSION_NATIVE,
-  EXPORT_FORMAT_NATIVE,
-  EXPORT_FORMAT_PORTABLE,
   MasterExportPayload,
+  bundleFromJson,
   classifyImport,
   decryptMasterExport,
   encryptMasterExport,
-  entriesFromJson,
   exportFilename,
-  limitImport
+  limitImport,
+  nativeFormatFor,
+  portableFormatFor
 } from './export-format';
 import { AttemptGuard } from './attempt-policy';
 import { checkPassword } from './password-check';
 import { findMostSimilar } from './similarity';
 import { safeExternalHref } from './url-utils';
+import { ATTACHMENT_PREVIEW_MIME, metaFrom, publicFields, toPublic } from './public-entry';
+import type { ImportExtras } from './vault-ops';
 
 export const AUTH_FILE = 'kp-auth.json';
 export const VAULT_FILE = 'keyping-vault.kp';
@@ -53,7 +57,7 @@ const IV_LEN = 12;
 const TAG_LEN = 16;
 export const CLIPBOARD_TTL_MS = 20_000;
 const MAX_ID_LENGTH = 128;
-const MAX_IMPORT_TEXT = 25 * 1024 * 1024;
+const MAX_IMPORT_TEXT = 64 * 1024 * 1024; // cabe una bóveda con 25 MB de adjuntos
 const PENDING_IMPORT_TTL_MS = 30 * 60 * 1000;
 
 /** Almacenamiento privado de la app (texto). Cada write debe ser atómico. */
@@ -77,30 +81,6 @@ export type AuthResult =
 
 type AuthRecord = { salt: string; iterations: number; check: string };
 
-const PUBLIC_FIELDS = [
-  'id', 'createdAt', 'updatedAt', 'length', 'classMask', 'label', 'loginUrl', 'passwordChangeUrl',
-  'username', 'email', 'folder', 'twoFactorEnabled', 'iconName', 'iconSource', 'detectedService'
-] as const;
-
-// Lo que sale hacia la interfaz de una entrada: nunca `secret`, `hash` ni `normalized`.
-function toPublic(e: any, withHistoryFields = false): any {
-  const out: Record<string, unknown> = {};
-  for (const k of PUBLIC_FIELDS) out[k] = e[k];
-  if (withHistoryFields) {
-    out['active'] = e.active;
-    out['previousId'] = e.previousId;
-  }
-  return out;
-}
-
-function metaFrom(a: any): EntryMetaInput {
-  return {
-    label: a.label, loginUrl: a.loginUrl, passwordChangeUrl: a.passwordChangeUrl, username: a.username,
-    email: a.email, folder: a.folder, twoFactorEnabled: a.twoFactorEnabled, iconName: a.iconName,
-    iconSource: a.iconSource, detectedService: a.detectedService
-  };
-}
-
 function validPassword(password: unknown, minLength = 1): password is string {
   return typeof password === 'string' && password.length >= minLength && password.length <= 1024;
 }
@@ -111,8 +91,9 @@ function asId(value: unknown): string {
 }
 
 function previewEntry(e: ImportEntry): Record<string, unknown> {
-  const { secret, password, pwd, hash, normalized, ...rest } = e as any;
+  const { secret, password, pwd, hash, normalized, customFields, ...rest } = e as any;
   void secret; void password; void pwd; void hash; void normalized;
+  if (Array.isArray(customFields)) rest.customFields = publicFields(customFields.filter((f: any) => f && typeof f === 'object'));
   return rest;
 }
 
@@ -128,7 +109,7 @@ export class KeypingService {
   private lockGeneration = 0;
   private hmacKey: Uint8Array | null = null;
   private queue: Promise<unknown> = Promise.resolve();
-  private pendingImport: { entries: ImportEntry[]; source: 'encrypted' | 'plain' | 'master'; at: number } | null = null;
+  private pendingImport: { entries: ImportEntry[]; extras: ImportExtras; source: 'encrypted' | 'plain' | 'master'; at: number } | null = null;
   private lockListeners = new Set<() => void>();
   private readonly attempts: AttemptGuard;
   private readonly ops: VaultOps;
@@ -463,7 +444,8 @@ export class KeypingService {
 
   updatePassword = (id: unknown, pwd: unknown) =>
     this.guard(async () => {
-      const updated = await this.ops.replacePassword(asId(id), validateSecret(pwd));
+      // El núcleo valida el valor según el tipo (una nota admite más texto que una contraseña).
+      const updated = await this.ops.replacePassword(asId(id), pwd as string);
       if (!updated) throw new Error('Entry not found');
       return toPublic(updated);
     });
@@ -488,6 +470,44 @@ export class KeypingService {
   deletePasswordVersion = (id: unknown) => this.guard(() => this.ops.deleteVersion(asId(id)));
   clearPasswordHistory = (id: unknown) => this.guard(() => this.ops.clearHistory(asId(id)));
   getPassword = (id: unknown) => this.guard(() => this.ops.passwordPlain(asId(id)), () => null);
+
+  // ---- 2.0: tipos, campos personalizados, carpetas anidadas y adjuntos ----
+
+  /** Alta con objeto (tipo, campos, etiquetas, caducidad...). El núcleo valida el secreto según el tipo. */
+  createEntry = (secret: unknown, meta?: unknown) =>
+    this.guard(async () => toPublic(await this.ops.add(secret as string, metaFrom(meta))));
+
+  /** Cambia solo los metadatos que lleguen; lo que no llega se conserva. */
+  updateEntry = (id: unknown, meta?: unknown) =>
+    this.guard(async () => toPublic(await this.ops.updateMeta(asId(id), metaFrom(meta))));
+
+  /** Valor de un campo personalizado (los ocultos no salen nunca en las listas). */
+  getFieldValue = (entryId: unknown, fieldId: unknown) =>
+    this.guard(() => this.ops.fieldValue(asId(entryId), asId(fieldId)), () => null);
+
+  copyField = (entryId: unknown, fieldId: unknown) =>
+    this.guard(async () => {
+      const value = await this.ops.fieldValue(asId(entryId), asId(fieldId));
+      if (!value) return false;
+      return this.native.copySensitive(value, CLIPBOARD_TTL_MS);
+    }, () => false);
+
+  listFolders = () => this.guard(() => this.ops.folders(), () => []);
+
+  createFolder = (path: unknown) =>
+    this.guard(() => {
+      if (typeof path !== 'string') throw new Error('invalid-folder');
+      return this.ops.createFolder(path);
+    });
+
+  /** Vista previa de un adjunto: solo imágenes y texto, en memoria. El resto se abre en el ordenador. */
+  previewAttachment = (entryId: unknown, attachmentId: unknown) =>
+    this.guard(async () => {
+      const found = await this.ops.attachmentData(asId(entryId), asId(attachmentId));
+      if (!found || !ATTACHMENT_PREVIEW_MIME.test(found.meta.mime)) return null;
+      if (found.meta.mime === 'text/plain') return { kind: 'text', text: utf8Decode(fromBase64(found.dataBase64)) };
+      return { kind: 'image', dataUrl: `data:${found.meta.mime};base64,${found.dataBase64}` };
+    }, () => null);
 
   openExternal = async (rawUrl: unknown): Promise<boolean> => {
     const href = safeExternalHref(rawUrl);
@@ -566,6 +586,9 @@ export class KeypingService {
       return !(createdOk && updatedOk);
     }).length;
     if (implausible > 0) issues.push({ code: 'implausible-timestamps', count: implausible });
+    // migrateVault solo devuelve las entradas: el contenido de los adjuntos se lee del JSON original.
+    const missingAttachments = missingAttachmentCount({ entries: migrated.entries, attachments: attachmentBlobs(parsed) });
+    if (missingAttachments > 0) issues.push({ code: 'attachment-missing', count: missingAttachments });
     return report(true, migrated.entries.length);
   }
 
@@ -576,13 +599,15 @@ export class KeypingService {
       const history = includeHistory !== false;
       const json = await this.ops.exportJson(history);
       const at = new Date(this.now());
+      // Formato 1.x si la bóveda no usa nada de 2.0 (así sigue abriéndose en KeyPing 1.3); v3 si lo usa.
+      const parsed = JSON.parse(json);
       if (mode === 'native') {
         const enc = await this.encrypt(json, this.sessionKey!);
-        return { base64: enc, filename: exportFilename(at, EXPORT_EXTENSION_NATIVE), format: EXPORT_FORMAT_NATIVE, enc: 'native' };
+        return { base64: enc, filename: exportFilename(at, EXPORT_EXTENSION_NATIVE), format: nativeFormatFor(parsed), enc: 'native' };
       }
       if (!validPassword(password)) throw new Error('Password required for export');
       const { salt, iterations, data } = await encryptMasterExport(json, password, this.crypto);
-      const payload: MasterExportPayload = { format: EXPORT_FORMAT_PORTABLE, enc: 'master', iterations, salt, data };
+      const payload: MasterExportPayload = { format: portableFormatFor(parsed), enc: 'master', iterations, salt, data };
       return { payload, filename: exportFilename(at), format: payload.format, enc: payload.enc };
     });
 
@@ -591,6 +616,7 @@ export class KeypingService {
       if (typeof raw !== 'string' || raw.length > MAX_IMPORT_TEXT) throw new Error('invalid-import-file');
       const kind = classifyImport(raw);
       let entries: ImportEntry[];
+      let extras: ImportExtras = {};
       let source: 'encrypted' | 'plain' | 'master';
       if (kind.kind === 'master') {
         if (!validPassword(password)) {
@@ -603,7 +629,9 @@ export class KeypingService {
         } catch {
           throw new Error('import-wrong-password');
         }
-        entries = limitImport(entriesFromJson(json));
+        const b = bundleFromJson(json);
+        entries = limitImport(b.entries);
+        extras = b.extras;
         source = 'master';
       } else if (kind.kind === 'native') {
         let json: string;
@@ -613,13 +641,17 @@ export class KeypingService {
           // Exportación nativa: solo se puede abrir con la misma clave de sesión que la creó.
           throw new Error('import-native-key-mismatch');
         }
-        entries = limitImport(entriesFromJson(json));
+        const b = bundleFromJson(json);
+        entries = limitImport(b.entries);
+        extras = b.extras;
         source = 'encrypted';
       } else {
-        entries = limitImport(entriesFromJson(kind.raw));
+        const b = bundleFromJson(kind.raw);
+        entries = limitImport(b.entries);
+        extras = b.extras;
         source = 'plain';
       }
-      this.pendingImport = { entries, source, at: this.now() };
+      this.pendingImport = { entries, extras, source, at: this.now() };
       return { source, entries: entries.map(previewEntry) };
     });
 
@@ -633,7 +665,7 @@ export class KeypingService {
         throw new Error('import-expired');
       }
       if (mode === 'overwrite') {
-        const imported = await this.ops.overwrite(pending.entries);
+        const imported = await this.ops.overwrite(pending.entries, pending.extras);
         this.pendingImport = null;
         return { imported, overwritten: true };
       }
@@ -661,7 +693,7 @@ export class KeypingService {
           prev = typeof prev.previousId === 'string' ? byId.get(prev.previousId) : undefined;
         }
       }
-      const imported = await this.ops.merge(toMerge);
+      const imported = await this.ops.merge(toMerge, pending.extras);
       this.pendingImport = null;
       return { imported, overwritten: false };
     });

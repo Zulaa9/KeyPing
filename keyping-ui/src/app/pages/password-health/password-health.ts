@@ -138,7 +138,8 @@ export class PasswordHealthComponent implements OnInit {
   async loadHealth(): Promise<void> {
     this.loading = true;
     try {
-      const metas = await this.es.listPasswords();
+      // Solo contraseñas: las API keys, notas y documentos no se puntúan por fortaleza ni 2FA.
+      const metas = (await this.es.listPasswords()).filter(m => (m.kind || 'password') === 'password');
       const allowDemo = this.isDemoAllowed();
       if (!metas.length && allowDemo) {
         this.useDemoData();

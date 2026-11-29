@@ -17,6 +17,13 @@ export type FakeEntry = {
   email?: string;
   folder?: string;
   detectedService?: string;
+  kind?: 'password' | 'apiKey' | 'note' | 'document';
+  customFields?: { id: string; name: string; type: 'text' | 'url' | 'hidden'; value?: string; length?: number }[];
+  attachments?: { id: string; name: string; mime: string; size: number; sha256: string; addedAt: number }[];
+  tags?: string[];
+  expiresAt?: number;
+  pinned?: boolean;
+  envName?: string;
 };
 
 export function fakeEntry(partial: Partial<FakeEntry> & { id: string }): FakeEntry {
@@ -54,6 +61,28 @@ export function installFakeKeyping(entries: FakeEntry[] = [], overrides: Record<
     getUpdateState: jasmine.createSpy('getUpdateState').and.resolveTo({ status: 'idle', currentVersion: '1.2.0' }),
     getUpdatePreferences: jasmine.createSpy('getUpdatePreferences').and.resolveTo({ autoCheck: false, autoDownload: false, installOnQuit: false }),
     onUpdateState: jasmine.createSpy('onUpdateState').and.returnValue(() => {}),
+    // 2.0
+    createEntry: jasmine.createSpy('createEntry').and.callFake(async (secret: string, meta: any) => fakeEntry({ ...meta, id: 'new', length: secret.length })),
+    updateEntry: jasmine.createSpy('updateEntry').and.callFake(async (id: string, meta: any) => fakeEntry({ ...(entries.find(e => e.id === id) || {}), ...meta, id })),
+    getFieldValue: jasmine.createSpy('getFieldValue').and.resolveTo('valor-ficticio'),
+    copyField: jasmine.createSpy('copyField').and.resolveTo(true),
+    listFolders: jasmine.createSpy('listFolders').and.resolveTo([]),
+    createFolder: jasmine.createSpy('createFolder').and.callFake(async (p: string) => p),
+    moveFolder: jasmine.createSpy('moveFolder').and.resolveTo({ entries: 0, folders: 0 }),
+    deleteFolder: jasmine.createSpy('deleteFolder').and.resolveTo({ entries: 0, folders: 0 }),
+    listTemplates: jasmine.createSpy('listTemplates').and.resolveTo([]),
+    saveTemplate: jasmine.createSpy('saveTemplate').and.callFake(async (t: any) => ({ id: 'tpl-1', ...t })),
+    deleteTemplate: jasmine.createSpy('deleteTemplate').and.resolveTo(true),
+    pickAttachments: jasmine.createSpy('pickAttachments').and.resolveTo([]),
+    addAttachmentData: jasmine.createSpy('addAttachmentData').and.callFake(async (_id: string, input: any) => ({ id: 'att-1', name: input.name, mime: input.mime || 'application/octet-stream', size: 1, sha256: '', addedAt: 0 })),
+    saveAttachment: jasmine.createSpy('saveAttachment').and.resolveTo(true),
+    previewAttachment: jasmine.createSpy('previewAttachment').and.resolveTo(null),
+    renameAttachment: jasmine.createSpy('renameAttachment').and.resolveTo(true),
+    removeAttachment: jasmine.createSpy('removeAttachment').and.resolveTo(true),
+    getAttachmentUsage: jasmine.createSpy('getAttachmentUsage').and.resolveTo({ used: 0, limit: 25 * 1024 * 1024 }),
+    previewEnv: jasmine.createSpy('previewEnv').and.resolveTo({ names: [], duplicates: [] }),
+    copyEnv: jasmine.createSpy('copyEnv').and.resolveTo({ count: 0 }),
+    saveEnv: jasmine.createSpy('saveEnv').and.resolveTo({ saved: true, count: 0 }),
     minimizeWindow: jasmine.createSpy('minimizeWindow'),
     maximizeWindow: jasmine.createSpy('maximizeWindow'),
     closeWindow: jasmine.createSpy('closeWindow'),

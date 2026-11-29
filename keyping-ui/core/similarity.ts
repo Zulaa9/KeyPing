@@ -177,6 +177,8 @@ export function findMostSimilar(
   let best: SimilarityMatch | null = null;
 
   for (const e of entries) {
+    // Solo contraseñas: una API key o una nota no son «contraseñas parecidas» (2.0).
+    if (e.kind && e.kind !== 'password') continue;
     const norm = e.normalized || '';
     if (!norm) continue;
 

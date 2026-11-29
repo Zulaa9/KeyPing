@@ -101,6 +101,34 @@ contextBridge.exposeInMainWorld('keyping', {
       detectedService
     }),
 
+  // ---- 2.0 ----
+  // Alta y edición con objeto (tipo, campos personalizados, etiquetas, caducidad...).
+  createEntry: (secret: string, meta: Record<string, unknown>) =>
+    ipcRenderer.invoke('keyping:save', { ...meta, pwd: secret }),
+  updateEntry: (id: string, meta: Record<string, unknown>) =>
+    ipcRenderer.invoke('keyping:updateMeta', { ...meta, id }),
+  getFieldValue: (entryId: string, fieldId: string) => ipcRenderer.invoke('keyping:field:get', entryId, fieldId),
+  copyField: (entryId: string, fieldId: string) => ipcRenderer.invoke('keyping:field:copy', entryId, fieldId),
+  listFolders: () => ipcRenderer.invoke('keyping:folders:list'),
+  createFolder: (path: string) => ipcRenderer.invoke('keyping:folders:create', path),
+  moveFolder: (from: string, to: string) => ipcRenderer.invoke('keyping:folders:move', from, to),
+  deleteFolder: (path: string) => ipcRenderer.invoke('keyping:folders:delete', path),
+  listTemplates: () => ipcRenderer.invoke('keyping:templates:list'),
+  saveTemplate: (tpl: unknown) => ipcRenderer.invoke('keyping:templates:save', tpl),
+  deleteTemplate: (id: string) => ipcRenderer.invoke('keyping:templates:delete', id),
+  pickAttachments: (entryId: string) => ipcRenderer.invoke('keyping:attachment:pick', entryId),
+  addAttachmentData: (entryId: string, input: { name: string; mime?: string; dataBase64: string }) =>
+    ipcRenderer.invoke('keyping:attachment:addData', entryId, input),
+  saveAttachment: (entryId: string, attachmentId: string) => ipcRenderer.invoke('keyping:attachment:save', entryId, attachmentId),
+  previewAttachment: (entryId: string, attachmentId: string) => ipcRenderer.invoke('keyping:attachment:preview', entryId, attachmentId),
+  renameAttachment: (entryId: string, attachmentId: string, name: string) =>
+    ipcRenderer.invoke('keyping:attachment:rename', entryId, attachmentId, name),
+  removeAttachment: (entryId: string, attachmentId: string) => ipcRenderer.invoke('keyping:attachment:remove', entryId, attachmentId),
+  getAttachmentUsage: () => ipcRenderer.invoke('keyping:attachment:usage'),
+  previewEnv: (folder: string) => ipcRenderer.invoke('keyping:env:preview', folder),
+  copyEnv: (folder: string, password: string) => ipcRenderer.invoke('keyping:env:copy', folder, password),
+  saveEnv: (folder: string, password: string) => ipcRenderer.invoke('keyping:env:save', folder, password),
+
   // Auth: password verified in main process, session key derived there.
   authUnlock: (password: string, legacyCheck?: { salt: string; check: string; iterations: number } | null) =>
     ipcRenderer.invoke('keyping:auth:unlock', password, legacyCheck ?? null),

@@ -1,0 +1,59 @@
+<div class="combo" [class.open]="open">
+  <input
+    #input
+    class="kp-input combo-input"
+    [class.invalid]="invalid"
+    type="text"
+    role="combobox"
+    autocomplete="off"
+    spellcheck="false"
+    [attr.id]="inputId || null"
+    [attr.aria-label]="ariaLabel || placeholder"
+    [attr.aria-expanded]="open"
+    [attr.aria-controls]="listId"
+    [placeholder]="placeholder"
+    [(ngModel)]="text"
+    (ngModelChange)="onInput()"
+    (focus)="onFocus()"
+    (keydown)="onKeydown($event)"
+  />
+  <button
+    type="button"
+    class="combo-clear"
+    *ngIf="value && !clearOnSelect"
+    (mousedown)="$event.preventDefault()"
+    (click)="clear($event)"
+    [attr.aria-label]="'combo.clear' | t"
+    tabindex="-1"
+  >×</button>
+  <ul class="combo-list" role="listbox" [attr.id]="listId" *ngIf="open && rowCount > 0">
+    <li
+      *ngIf="noneLabel"
+      role="option"
+      class="combo-opt none"
+      [class.active]="active === 0"
+      [attr.aria-selected]="value === ''"
+      (mousedown)="$event.preventDefault(); commit('')"
+    >{{ noneLabel }}</li>
+    <li
+      *ngFor="let o of filtered; let i = index; trackBy: trackOpt"
+      role="option"
+      class="combo-opt"
+      [class.active]="active === i + (noneLabel ? 1 : 0)"
+      [class.selected]="o.value === value"
+      [attr.aria-selected]="o.value === value"
+      [style.padding-left.px]="10 + (o.depth || 0) * 14"
+      (mousedown)="$event.preventDefault(); commit(o.value)"
+    >
+      <span class="combo-label">{{ o.label }}</span>
+      <span class="combo-hint" *ngIf="o.hint">{{ o.hint }}</span>
+    </li>
+    <li
+      *ngIf="canCreate"
+      role="option"
+      class="combo-opt create"
+      [class.active]="active === filtered.length + (noneLabel ? 1 : 0)"
+      (mousedown)="$event.preventDefault(); commit(text.trim())"
+    >{{ createLabelKey | t: { value: text.trim() } }}</li>
+  </ul>
+</div>

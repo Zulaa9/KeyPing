@@ -1,11 +1,13 @@
 import { randomUUID } from 'crypto';
-import { loadVault, saveVault, checkVaultIntegrity, vaultFileExists } from './file';
+import { loadVault, saveVault, checkVaultIntegrity, vaultFileExists, backupLegacyVault } from './file';
 import { withVaultLock } from './fsutil';
 import type { VaultEntry, VaultData } from './types';
 import { encryptVault, decryptVault, loadOrCreateHmacKey, hmacSha256 } from './crypto';
 import { loadSettings, saveSettings, DEFAULT_MAX_HISTORY } from './settings';
 import { VaultOps } from '../../core/vault-ops';
-import { HASH_VERSION, mapImportedEntries as coreMapImportedEntries } from '../../core/vault-model';
+import { HASH_VERSION, SCHEMA_VERSION, mapImportedEntries as coreMapImportedEntries } from '../../core/vault-model';
+import type { ImportExtras, NewAttachment } from '../../core/vault-ops';
+import type { EntryTemplate } from '../../core/types';
 import type { EntryMetaInput, ImportEntry } from '../../core/vault-model';
 import {
   MasterExportPayload,
@@ -13,8 +15,10 @@ import {
   classifyImport,
   decryptMasterExport,
   encryptMasterExport,
-  entriesFromJson,
-  limitImport
+  bundleFromJson,
+  limitImport,
+  portableFormatFor,
+  nativeFormatFor
 } from '../../core/export-format';
 import { nodeCrypto } from './node-crypto';
 
@@ -56,25 +60,37 @@ const ops = new VaultOps({
   lock: withVaultLock
 });
 
-// Migra hashes SHA-256 planos a HMAC-SHA256 con clave de vault y elimina campo `password` duplicado.
-export async function runStartupMigrations(): Promise<void> {
+// Migraciones al desbloquear (idempotentes):
+//  - hashes SHA-256 planos → HMAC-SHA256 con clave de vault y fuera el campo `password` duplicado (1.1);
+//  - esquema 2 (KeyPing 2.0): antes de la primera escritura se guarda una copia cifrada idéntica de la
+//    bóveda 1.x en keyping-vault.kp.bak-1. Las entradas no cambian: las carpetas de un nivel ya son rutas.
+export async function runStartupMigrations(): Promise<{ backedUp: boolean }> {
   return withVaultLock(async () => {
-  if (!(await vaultFileExists())) return;
+  if (!(await vaultFileExists())) return { backedUp: false };
   const vault = await loadVault();
-  if (vault.hashVersion === HASH_VERSION && !vault.entries.some(e => (e as any).password !== undefined)) return;
+  const needsHash = !(vault.hashVersion === HASH_VERSION && !vault.entries.some(e => (e as any).password !== undefined));
+  const needsSchema = (vault.schemaVersion ?? 1) < SCHEMA_VERSION;
+  if (!needsHash && !needsSchema) return { backedUp: false };
 
-  const hmacKey = await getHmacKey();
-  for (const entry of vault.entries) {
-    const secret = entry.secret || (entry as any).password || '';
-    if (secret) {
-      // Nunca borrar el campo heredado `password` sin haber copiado antes su valor a `secret`.
-      if (!entry.secret) entry.secret = secret;
-      entry.hash = vaultHash(secret, hmacKey);
+  let backedUp = false;
+  if (needsSchema) backedUp = await backupLegacyVault();
+
+  if (needsHash) {
+    const hmacKey = await getHmacKey();
+    for (const entry of vault.entries) {
+      const secret = entry.secret || (entry as any).password || '';
+      if (secret) {
+        // Nunca borrar el campo heredado `password` sin haber copiado antes su valor a `secret`.
+        if (!entry.secret) entry.secret = secret;
+        entry.hash = vaultHash(secret, hmacKey);
+      }
+      if (entry.secret) delete (entry as any).password;
     }
-    if (entry.secret) delete (entry as any).password;
+    vault.hashVersion = HASH_VERSION;
   }
-  vault.hashVersion = HASH_VERSION;
+  vault.schemaVersion = SCHEMA_VERSION;
   await saveVault(vault);
+  return { backedUp };
   });
 }
 
@@ -95,6 +111,20 @@ export const getPasswordHistory = (id: string): Promise<VaultEntry[]> => ops.his
 export const restorePasswordVersion = (versionId: string): Promise<VaultEntry | null> => ops.restoreVersion(versionId);
 export const deleteHistoryVersion = (id: string): Promise<boolean> => ops.deleteVersion(id);
 export const deleteHistoryForEntry = (id: string): Promise<number> => ops.clearHistory(id);
+export const getCustomFieldValue = (entryId: string, fieldId: string) => ops.fieldValue(entryId, fieldId);
+export const listFolders = () => ops.folders();
+export const createFolder = (path: string) => ops.createFolder(path);
+export const moveFolder = (from: string, to: string) => ops.moveFolder(from, to);
+export const deleteFolder = (path: string) => ops.deleteFolder(path);
+export const listTemplates = () => ops.templates();
+export const saveTemplate = (tpl: Partial<EntryTemplate>) => ops.saveTemplate(tpl);
+export const deleteTemplate = (id: string) => ops.deleteTemplate(id);
+export const addAttachment = (entryId: string, input: NewAttachment) => ops.addAttachment(entryId, input);
+export const getAttachmentData = (entryId: string, attachmentId: string) => ops.attachmentData(entryId, attachmentId);
+export const renameAttachment = (entryId: string, attachmentId: string, name: string) => ops.renameAttachment(entryId, attachmentId, name);
+export const removeAttachment = (entryId: string, attachmentId: string) => ops.removeAttachment(entryId, attachmentId);
+export const getAttachmentUsage = () => ops.attachmentUsage();
+export const getEnvBlock = (folder: string, header?: string) => ops.envBlock(folder, header);
 export const compactVault = (opts?: { keepOnlyCurrent?: boolean; maxHistoryPerEntry?: number }) => ops.compact(opts);
 
 export async function getHistorySettings(): Promise<{ maxHistoryPerEntry: number }> {
@@ -112,18 +142,20 @@ export async function updateHistorySettings(maxHistoryPerEntry: number): Promise
 // Exportación e importación (formato en core/export-format.ts)
 // ---------------------------------------------------------------------------
 
-export async function exportEncryptedVault(includeHistory = true): Promise<Buffer> {
-  return encryptVault(await ops.exportJson(includeHistory));
+export async function exportEncryptedVault(includeHistory = true): Promise<{ buf: Buffer; format: string }> {
+  const json = await ops.exportJson(includeHistory);
+  return { buf: await encryptVault(json), format: nativeFormatFor(JSON.parse(json)) };
 }
 
 export async function exportVaultWithPassword(password: string, includeHistory = true): Promise<MasterExportPayload> {
   const json = await ops.exportJson(includeHistory);
   const { salt, iterations, data: encData } = await encryptMasterExport(json, password, nodeCrypto);
-  return { format: 'keyping-export-v2', enc: 'master', iterations, salt, data: encData };
+  return { format: portableFormatFor(JSON.parse(json)), enc: 'master', iterations, salt, data: encData };
 }
 
 export type ParsedImport = {
   entries: ImportEntry[];
+  extras?: ImportExtras;
   source: 'encrypted' | 'plain' | 'master';
   requiresPassword?: boolean;
   masterPayload?: MasterExportPayload;
@@ -143,7 +175,8 @@ export async function parseImportPayload(raw: string, password?: string): Promis
     } catch {
       throw new Error('import-wrong-password');
     }
-    return { entries: limitImport(entriesFromJson(decrypted)), source: 'master' };
+    const b = bundleFromJson(decrypted);
+    return { entries: limitImport(b.entries), extras: b.extras, source: 'master' };
   }
 
   if (kind.kind === 'native') {
@@ -155,10 +188,12 @@ export async function parseImportPayload(raw: string, password?: string): Promis
       // Exportación nativa: solo se puede abrir con la misma clave de sesión que la creó.
       throw new Error('import-native-key-mismatch');
     }
-    return { entries: limitImport(entriesFromJson(json)), source: 'encrypted' };
+    const b = bundleFromJson(json);
+    return { entries: limitImport(b.entries), extras: b.extras, source: 'encrypted' };
   }
 
-  return { entries: limitImport(entriesFromJson(kind.raw)), source: 'plain' };
+  const b = bundleFromJson(kind.raw);
+  return { entries: limitImport(b.entries), extras: b.extras, source: 'plain' };
 }
 
 /** Firma heredada (tests y llamadas existentes): hash con la clave HMAC en Buffer. */
@@ -166,7 +201,7 @@ export function mapImportedEntries(rawEntries: ImportEntry[], hmacKey: Buffer, o
   return coreMapImportedEntries(rawEntries, secret => vaultHash(secret, hmacKey), () => randomUUID(), opts);
 }
 
-export const overwriteVaultWithEntries = (entries: ImportEntry[]): Promise<number> => ops.overwrite(entries);
+export const overwriteVaultWithEntries = (entries: ImportEntry[], extras?: ImportExtras): Promise<number> => ops.overwrite(entries, extras);
 
 export async function importVaultFromEncrypted(base64: string): Promise<number> {
   if (typeof base64 !== 'string') throw new Error('invalid-import-file');
@@ -176,7 +211,8 @@ export async function importVaultFromEncrypted(base64: string): Promise<number> 
   } catch {
     throw new Error('import-native-key-mismatch');
   }
-  return ops.overwrite(limitImport(entriesFromJson(json)));
+  const b = bundleFromJson(json);
+  return ops.overwrite(limitImport(b.entries), b.extras);
 }
 
 export async function importVaultFromMasterEncrypted(payloadInput: unknown, password: string): Promise<number> {
@@ -188,10 +224,11 @@ export async function importVaultFromMasterEncrypted(payloadInput: unknown, pass
   } catch {
     throw new Error('import-wrong-password');
   }
-  return ops.overwrite(limitImport(entriesFromJson(json)));
+  const b = bundleFromJson(json);
+  return ops.overwrite(limitImport(b.entries), b.extras);
 }
 
-export const mergeVaultEntries = (entries: ImportEntry[]): Promise<number> => ops.merge(entries);
+export const mergeVaultEntries = (entries: ImportEntry[], extras?: ImportExtras): Promise<number> => ops.merge(entries, extras);
 
 export { checkVaultIntegrity };
 export type {

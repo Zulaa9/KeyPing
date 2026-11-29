@@ -9,6 +9,19 @@
     </div>
   </div>
 
+  <section class="card expiry-card" *ngIf="expiring.length" role="status">
+    <div class="expiry-head">
+      <p class="eyebrow">{{ 'dashboard.expiry.title' | t }}</p>
+      <a class="expiry-all" routerLink="/passwords" [queryParams]="{ view: 'expiring' }">{{ 'dashboard.expiry.all' | t: { count: expiring.length } }}</a>
+    </div>
+    <ul class="expiry-list">
+      <li *ngFor="let x of expiring.slice(0, 5)">
+        <a routerLink="/passwords" [queryParams]="{ select: x.id }">{{ x.label }}</a>
+        <span class="expiry-badge" [class.expired]="x.state === 'expired'">{{ x.text }}</span>
+      </li>
+    </ul>
+  </section>
+
   <section class="card intro-card">
     <div class="section-heading">
       <p class="eyebrow">{{ 'intro.titleAlt' | t }}</p>
