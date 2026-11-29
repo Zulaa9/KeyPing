@@ -693,5 +693,7 @@
   "folder.error.intoItself": "No se puede mover una carpeta dentro de sí misma.",
   "expiry.today": "Caduca hoy",
   "expiry.inDays": "Caduca en {{days}} d",
-  "expiry.expiredAgo": "Caducó hace {{days}} d"
+  "expiry.expiredAgo": "Caducó hace {{days}} d",
+  "dashboard.expiry.title": "Caducan pronto",
+  "dashboard.expiry.all": "Ver los {{count}}"
 }

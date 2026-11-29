@@ -163,6 +163,8 @@ export class PasswordsComponent implements OnInit, OnDestroy {
     this.recentIds = loadRecent();
     await this.loadEntries();
     const q = this.route.snapshot.queryParamMap;
+    const v = q.get('view');
+    if (v === 'expiring' || v === 'pinned' || v === 'recent') this.view = { type: v };
     const preselect = q.get('select');
     if (preselect) {
       const match = this.entries.find(e => e.id === preselect);
