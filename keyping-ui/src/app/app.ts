@@ -248,7 +248,7 @@ export class AppComponent implements OnInit, OnDestroy {
       const text = await file.text();
       // Comprobación previa (sin descifrar): solo sirve la exportación portable .kpenc.
       const parsed = JSON.parse(text);
-      if (parsed?.format !== 'keyping-export-v2' || parsed?.enc !== 'master') {
+      if (!['keyping-export-v2', 'keyping-export-v3'].includes(parsed?.format) || parsed?.enc !== 'master') {
         this.masterError = { key: 'app.restore.err.notPortable' };
         if (input) input.value = '';
         return;
