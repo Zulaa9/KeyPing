@@ -46,7 +46,7 @@ type FolderDialog =
   | { mode: 'create'; parent: string; name: string; error?: string }
   | { mode: 'rename'; path: string; name: string; error?: string }
   | { mode: 'move'; path: string; target: string; error?: string };
-type EnvDialog = { folder: string; names: string[]; duplicates: string[]; password: string; busy: boolean; error?: string; done?: string };
+type EnvDialog = { folder: string; names: string[]; duplicates: string[]; skipped: string[]; password: string; busy: boolean; error?: string; done?: string };
 type Preview = { name: string; kind: 'image'; dataUrl: string } | { name: string; kind: 'text'; text: string };
 
 const DENSITY_KEY = 'keyping.density';
@@ -594,6 +594,10 @@ export class PasswordsComponent implements OnInit, OnDestroy {
 
   twoFactorLabel(entry: PasswordMeta): string {
     return entry.twoFactorEnabled ? this.t('common.enabled') : this.t('common.disabled');
+  }
+
+  isMultiline(v: string | undefined | null): boolean {
+    return typeof v === 'string' && v.includes('\n');
   }
 
   maskPassword(len: number): string {
@@ -1206,7 +1210,7 @@ export class PasswordsComponent implements OnInit, OnDestroy {
     this.closeFolderMenu();
     try {
       const p = await this.es.previewEnv(path);
-      this.envDialog = { folder: path, names: p.names, duplicates: p.duplicates, password: '', busy: false };
+      this.envDialog = { folder: path, names: p.names, duplicates: p.duplicates, skipped: p.skipped || [], password: '', busy: false };
     } catch {
       this.detailError = this.t('passwords.error.saveFailed');
     }

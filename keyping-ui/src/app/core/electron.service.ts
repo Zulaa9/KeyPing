@@ -191,7 +191,7 @@ type KeypingApi = {
   renameAttachment(entryId: string, attachmentId: string, name: string): Promise<boolean>;
   removeAttachment(entryId: string, attachmentId: string): Promise<boolean>;
   getAttachmentUsage(): Promise<{ used: number; limit: number; perFile: number }>;
-  previewEnv(folder: string): Promise<{ names: string[]; duplicates: string[] }>;
+  previewEnv(folder: string): Promise<{ names: string[]; duplicates: string[]; skipped?: string[] }>;
   copyEnv(folder: string, password: string): Promise<{ count: number; duplicates?: string[] }>;
   saveEnv(folder: string, password: string): Promise<{ count: number; saved: boolean; duplicates?: string[] }>;
 };

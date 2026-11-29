@@ -153,16 +153,30 @@
       </select>
       <div class="cf-value">
         <input
+          *ngIf="f.type === 'url'"
           class="kp-input"
-          [class.mono]="f.type === 'hidden'"
-          [type]="f.type === 'hidden' && !shownFields.has(i) ? 'password' : 'text'"
+          type="text"
           [name]="'fval' + i"
           autocomplete="off"
           spellcheck="false"
           [(ngModel)]="f.value"
-          [placeholder]="(f.type === 'url' ? 'fields.urlPlaceholder' : 'fields.valuePlaceholder') | t"
+          [placeholder]="'fields.urlPlaceholder' | t"
           [attr.aria-label]="(f.name || ('fields.name' | t)) + ': ' + ('fields.value' | t)"
         />
+        <!-- Texto y oculto admiten varias líneas (p. ej. una clave SSH privada): un input las perdería. -->
+        <textarea
+          *ngIf="f.type !== 'url'"
+          class="kp-input cf-text"
+          rows="1"
+          [class.mono]="f.type === 'hidden'"
+          [class.masked]="f.type === 'hidden' && !shownFields.has(i)"
+          [name]="'fval' + i"
+          autocomplete="off"
+          spellcheck="false"
+          [(ngModel)]="f.value"
+          [placeholder]="'fields.valuePlaceholder' | t"
+          [attr.aria-label]="(f.name || ('fields.name' | t)) + ': ' + ('fields.value' | t)"
+        ></textarea>
         <button type="button" class="btn ghost icon" *ngIf="f.type === 'hidden'" (click)="toggleFieldShown(i)"
           [attr.aria-label]="(shownFields.has(i) ? 'passwords.actions.hide' : 'passwords.actions.show') | t">
           {{ shownFields.has(i) ? '◡' : '◉' }}

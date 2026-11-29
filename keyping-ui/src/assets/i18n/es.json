@@ -666,6 +666,7 @@
   "env.intro": "Se incluirán {{count}} variables:",
   "env.none": "Ninguna entrada de esta carpeta tiene variable de entorno. Añádela al editar una API key o como campo en MAYÚSCULAS.",
   "env.duplicates": "Variables repetidas (solo se usa la primera): {{names}}",
+  "env.skipped": "No se incluyen porque su valor no cabe en un .env sin alterarlo: {{names}}",
   "env.warning": "Las claves saldrán en claro. El portapapeles protegido se vacía a los 20 s y no entra en el historial de Windows.",
   "env.password": "Contraseña maestra",
   "env.copy": "Copiar",

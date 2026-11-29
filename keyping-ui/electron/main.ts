@@ -908,8 +908,7 @@ async function verifyMasterForEnv(password: unknown): Promise<void> {
 // Resumen sin valores: qué variables saldrían (para mostrarlo antes de pedir la contraseña).
 handle('keyping:env:preview', async (folder: unknown) => {
   const block = await getEnvBlock(strArg(folder));
-  const names = block.text.split('\n').filter(l => l && !l.startsWith('#')).map(l => l.slice(0, l.indexOf('=')));
-  return { names, duplicates: block.duplicates };
+  return { names: block.names, duplicates: block.duplicates, skipped: block.skipped };
 }, { unlocked: true });
 
 handle('keyping:env:copy', async (folder: unknown, password: unknown) => {

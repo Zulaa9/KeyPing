@@ -25,16 +25,37 @@ export function collectEnvLines(entries: VaultEntry[], folderInput: string): Env
   return lines;
 }
 
-/** Valor seguro para un .env: sin comillas si es simple; si no, entre comillas dobles escapadas. */
-export function envQuote(value: string): string {
+/**
+ * Valor para un .env que dotenv y `util.parseEnv` de Node leen sin alterarlo. Ninguno de los dos
+ * deshace `\"` ni `\\` dentro de comillas dobles, así que no se escapa nada: se elige un tipo de
+ * comillas que deje el valor literal. Devuelve null si ningún tipo sirve (no se puede exportar tal cual).
+ *  - sin espacios ni caracteres especiales: tal cual;
+ *  - comillas simples o invertidas: literales, admiten saltos de línea reales;
+ *  - comillas dobles: solo sin `"` ni `\` (dotenv convierte `\n` en salto de línea).
+ * Un retorno de carro se pierde en cualquier caso (dotenv normaliza los finales de línea).
+ */
+export function envQuote(value: string): string | null {
+  if (value.includes('\r')) return null;
   if (/^[A-Za-z0-9_\-.:/@+=,]*$/.test(value)) return value;
-  return '"' + value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/\r/g, '\\r') + '"';
+  // dotenv toma `\'` o `\`` como comilla escapada: con una barra final el valor se saldría de las comillas.
+  const endsWithBackslash = value.endsWith('\\');
+  if (!endsWithBackslash && !value.includes("'")) return `'${value}'`;
+  if (!endsWithBackslash && !value.includes('`')) return '`' + value + '`';
+  if (!value.includes('"') && !value.includes('\\')) return `"${value}"`;
+  return null;
 }
 
-/** Texto del .env. Si un nombre se repite, gana el primero y los demás van comentados como aviso. */
-export function formatEnv(lines: EnvLine[], header?: string): { text: string; count: number; duplicates: string[] } {
+export type EnvBlock = { text: string; count: number; names: string[]; duplicates: string[]; skipped: string[] };
+
+/**
+ * Texto del .env. Si un nombre se repite, gana el primero y los demás van comentados como aviso. Los
+ * valores que no se pueden escribir sin alterarlos se omiten con un comentario (nunca su contenido).
+ */
+export function formatEnv(lines: EnvLine[], header?: string): EnvBlock {
   const seen = new Set<string>();
+  const names: string[] = [];
   const duplicates: string[] = [];
+  const skipped: string[] = [];
   const out: string[] = [];
   if (header) out.push(`# ${header.replace(/[\r\n]+/g, ' ')}`);
   for (const l of lines) {
@@ -44,7 +65,14 @@ export function formatEnv(lines: EnvLine[], header?: string): { text: string; co
       continue;
     }
     seen.add(l.name);
-    out.push(`${l.name}=${envQuote(l.value)}`);
+    const quoted = envQuote(l.value);
+    if (quoted === null) {
+      skipped.push(l.name);
+      out.push(`# ${l.name} omitida: su valor no se puede escribir en un .env sin alterarlo`);
+      continue;
+    }
+    names.push(l.name);
+    out.push(`${l.name}=${quoted}`);
   }
-  return { text: out.join('\n') + '\n', count: seen.size, duplicates };
+  return { text: out.join('\n') + '\n', count: names.length, names, duplicates, skipped };
 }

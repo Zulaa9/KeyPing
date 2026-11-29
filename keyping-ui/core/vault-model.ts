@@ -306,6 +306,12 @@ export function copyVaultExtras(raw: any, data: VaultData, uuid: IdFactory): voi
   }
 }
 
+/** Contenido de adjuntos del JSON de una bóveda, sin validar (solo para comprobar referencias). */
+export function attachmentBlobs(raw: any): Record<string, string> | undefined {
+  const a = raw?.attachments;
+  return a && typeof a === 'object' && !Array.isArray(a) ? a : undefined;
+}
+
 /** Ids de adjunto referenciados por alguna entrada (también versiones antiguas del historial). */
 export function referencedAttachmentIds(entries: VaultEntry[]): Set<string> {
   const ids = new Set<string>();

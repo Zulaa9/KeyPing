@@ -80,6 +80,16 @@
 }
 
 .cf-value { display: flex; gap: 4px; align-items: center; .kp-input { flex: 1; } }
+.cf-text {
+  resize: vertical;
+  min-height: 34px;
+  max-height: 180px;
+  field-sizing: content;
+  line-height: 1.35;
+  white-space: pre;
+  overflow: auto;
+  &.masked { -webkit-text-security: disc; }
+}
 .cf-actions { display: flex; gap: 2px; }
 .danger-text { color: #fca5a5; }
 

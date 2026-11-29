@@ -666,6 +666,7 @@
   "env.intro": "{{count}} variables will be included:",
   "env.none": "No item in this folder has an environment variable. Add one when editing an API key, or as an UPPER_CASE field.",
   "env.duplicates": "Repeated variables (only the first one is used): {{names}}",
+  "env.skipped": "Left out because their value cannot be written to a .env without changing it: {{names}}",
   "env.warning": "The keys will be in plain text. The protected clipboard is cleared after 20 s and stays out of Windows history.",
   "env.password": "Master password",
   "env.copy": "Copy",

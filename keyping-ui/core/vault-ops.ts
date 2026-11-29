@@ -36,7 +36,7 @@ import {
   validateSecretForKind
 } from './vault-model';
 import { limitImport } from './export-format';
-import { collectEnvLines, formatEnv } from './env-export';
+import { collectEnvLines, formatEnv, type EnvBlock } from './env-export';
 
 /** Límites de adjuntos (decisión 2.0): 5 MB por archivo y 25 MB por bóveda, en bytes sin cifrar. */
 export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
@@ -298,7 +298,7 @@ export class VaultOps {
   }
 
   /** Bloque .env de una carpeta (y subcarpetas). Contiene secretos: quien lo pide debe protegerlo. */
-  async envBlock(folder: string, header?: string): Promise<{ text: string; count: number; duplicates: string[] }> {
+  async envBlock(folder: string, header?: string): Promise<EnvBlock> {
     const vault = await this.deps.load();
     return formatEnv(collectEnvLines(vault.entries, folder), header);
   }

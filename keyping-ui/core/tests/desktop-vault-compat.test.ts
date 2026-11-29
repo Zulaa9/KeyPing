@@ -78,6 +78,8 @@ test('vault written by desktop 1.3.1 opens unchanged with the current desktop co
     cur2.crypto.setSessionKey(await cur2.crypto.verifyPasswordAndDeriveKey('Maestra-1.3.1'));
     const keyEntry = (await cur2.vault.getVaultEntries()).find((e: any) => e.kind === 'apiKey');
     await cur2.vault.addAttachment(keyEntry.id, { name: 'a.txt', dataBase64: Buffer.from('hola').toString('base64') });
+    const intact = await cur2.vault.checkVaultIntegrity();
+    assert.equal(intact.issues.find((i: any) => i.code === 'attachment-missing'), undefined, 'antes de 1.3.1 el adjunto está');
     cur2.crypto.clearSessionKey();
     cur2.paths.setDataDirForTests(null);
     const old2 = load(baseline!);

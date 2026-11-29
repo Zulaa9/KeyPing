@@ -287,7 +287,7 @@ button.item:active { background: var(--surface-2); }
 .note-body { margin: 6px 0 12px; white-space: pre-wrap; word-break: break-word; font-family: ui-monospace, "SF Mono", "Roboto Mono", Menlo, monospace;
   font-size: 15px; color: var(--muted); max-height: 50vh; overflow: auto; }
 .note-body.revealed { color: var(--text); user-select: text; }
-.secret.small-secret { font-size: 17px; }
+.secret.small-secret { font-size: 17px; white-space: pre-wrap; max-height: 40vh; overflow: auto; }
 .att-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .field textarea { width: 100%; box-sizing: border-box; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line);
   background: var(--surface); color: var(--text); font: inherit; font-size: 16px; resize: vertical; outline: none; }

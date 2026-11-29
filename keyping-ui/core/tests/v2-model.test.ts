@@ -55,8 +55,10 @@ test('folders: mover, fusionar, borrar sin perder entradas', () => {
 
 test('.env: comillas y duplicados', () => {
   assert.equal(envQuote('sk_live_123-abc'), 'sk_live_123-abc');
-  assert.equal(envQuote('a b"c'), '"a b\\"c"');
-  assert.equal(envQuote('l1\nl2'), '"l1\\nl2"');
+  assert.equal(envQuote('a b"c'), "'a b\"c'");
+  assert.equal(envQuote('l1\nl2'), "'l1\nl2'");
+  assert.equal(envQuote("it's"), '`it\'s`');
+  assert.equal(envQuote('a\r\nb'), null);
   const out = formatEnv([
     { name: 'A', value: '1', entryId: 'x', source: 'secret' },
     { name: 'A', value: '2', entryId: 'y', source: 'secret' }
@@ -138,6 +140,8 @@ test('desktop: adjuntos cifrados, límites, huella y borrado real', async () => 
     assert.ok(!raw.includes(Buffer.from(content.toString('base64').slice(0, 40))), 'ni en base64');
     const got = await vault.getAttachmentData(e.id, meta.id);
     assert.equal(Buffer.from(got.dataBase64, 'base64').toString(), content.toString());
+    const integ = await vault.checkVaultIntegrity();
+    assert.equal(integ.status, 'ok', 'una bóveda con adjuntos íntegros no da avisos');
 
     const big = Buffer.alloc(5 * 1024 * 1024 + 1, 1).toString('base64');
     await assert.rejects(vault.addAttachment(e.id, { name: 'grande.bin', dataBase64: big }), /attachment-too-large/);
@@ -168,7 +172,7 @@ test('desktop: carpetas persistentes y .env', async () => {
     assert.deepEqual(await vault.listFolders(), ['Clientes', 'Clientes/Tienda', 'Clientes/Tienda/Vacía', 'Empresa', 'Empresa/Barberia']);
     const env = await vault.getEnvBlock('Empresa', 'prueba');
     assert.equal(env.count, 2);
-    assert.equal(env.text, '# prueba\nOPENAI_API_KEY=sk-ficticia-1\nTWILIO_AUTH_TOKEN="tok \\"raro\\""\n');
+    assert.equal(env.text, "# prueba\nOPENAI_API_KEY=sk-ficticia-1\nTWILIO_AUTH_TOKEN='tok \"raro\"'\n");
     await vault.deleteFolder('Clientes/Tienda/Vacía');
     assert.ok(!(await vault.listFolders()).includes('Clientes/Tienda/Vacía'));
   });
@@ -289,9 +293,37 @@ test('móvil: alta por tipo, campos ocultos fuera de la lista y .kpenc v3 entre 
   const prev = await svc.previewAttachment(doc.id, doc.attachments[0].id);
   assert.deepEqual(prev, { kind: 'text', text: '123-456 (ficticia)' });
   assert.ok((await svc.listFolders()).includes('Empresa/Vacía'));
+  const integ = await svc.checkVaultIntegrity();
+  assert.equal(integ.issues.find((i: any) => i.code === 'attachment-missing'), undefined, 'adjunto íntegro: sin aviso');
 
   // Y del móvil de vuelta: ahora sí v3.
   assert.equal((await svc.exportVault('master', 'Maestra-Movil-123')).format, 'keyping-export-v3');
   svc.lockNow();
   assert.equal(await svc.getFieldValue(key.id, hidden.id), null, 'bloqueado no da valores');
+});
+
+// Lo que KeyPing escribe en un .env lo tienen que leer igual dotenv y `util.parseEnv` de Node.
+test('.env: el valor se lee igual con util.parseEnv y dotenv', () => {
+  const values = [
+    'sk_live_123-abc', 'con espacios', 'a"b', 'barra\\final\\', 'barra\\n literal', 'a#b', "it's",
+    'mezcla \'"` todo', '-----BEGIN KEY-----\nAAA=\n-----END KEY-----', '  bordes  ', 'x=y', '', 'ñandú €'
+  ];
+  const lines = values.map((value, i) => ({ name: `V${i}`, value, entryId: String(i), source: 'secret' as const }));
+  const out = formatEnv(lines, 'KeyPing · prueba');
+  const parsers: Array<[string, (t: string) => Record<string, string>]> = [];
+  const util = require('node:util');
+  if (typeof util.parseEnv === 'function') parsers.push(['util.parseEnv', util.parseEnv]);
+  try { const dotenv = require('dotenv'); parsers.push(['dotenv', (t: string) => dotenv.parse(t)]); } catch { /* sin dotenv */ }
+  assert.ok(parsers.length, 'hay al menos un lector de .env');
+  for (const [who, parse] of parsers) {
+    const parsed = parse(out.text);
+    lines.forEach(l => {
+      if (out.skipped.includes(l.name)) assert.equal(parsed[l.name], undefined, `${who}: ${l.name} omitida`);
+      else assert.equal(parsed[l.name], l.value, `${who}: ${l.name} = ${JSON.stringify(l.value)}`);
+    });
+  }
+  assert.deepEqual(out.skipped, ['V3', 'V7']);
+  assert.ok(!out.text.includes('mezcla'), 'una variable omitida no deja su valor en el texto');
+  assert.equal(out.count, values.length - 2);
+  assert.deepEqual(out.names, lines.map(l => l.name).filter(n => n !== 'V3' && n !== 'V7'));
 });
