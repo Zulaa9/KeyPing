@@ -33,11 +33,18 @@ Añadir una cuenta con el generador integrado (1.3.1):
 ## Funcionalidades
 
 - Boveda cifrada solo local (AES-256-GCM)
+- Tipos de entrada (2.0): contraseñas, API keys y notas seguras
+- Carpetas anidadas sin límite de niveles (`Trabajo/Cliente/Producción`), con arrastrar y soltar
+- Campos personalizados (texto, enlace u oculto), etiquetas, fecha de caducidad con aviso, entradas fijadas y recientes
+- Adjuntos cifrados dentro de la bóveda (códigos de recuperación, documentos), hasta 5 MB por archivo y 25 MB en total
+- Copiar una carpeta como bloque `.env` (pide la contraseña maestra, portapapeles protegido) o guardarla como archivo `.env`
+- Plantillas para crear entradas con los mismos campos
+- Búsqueda en campos personalizados, etiquetas y rutas de carpeta; lista compacta
+- Combobox para carpetas y etiquetas: elegir, buscar o crear
 - Deteccion de similitud y reutilizacion de contrasenas
 - Analisis y puntuacion de salud de contrasenas
 - Historial de versiones por contrasena
 - Busqueda y filtros avanzados
-- Organizacion por carpetas con drag and drop
 - Portapapeles seguro con auto-limpieza y limpieza de historial (Windows en modo best effort)
 - Importacion/exportacion cifrada en modo offline
 - Auto-actualizaciones via GitHub Releases
@@ -83,9 +90,17 @@ El bloqueo maestro aplica retardos progresivos tras intentos fallidos de desbloq
 
 Los enlaces de inicio de sesion y de cambio de contrasena solo admiten `http` y `https`. Se rechazan otros esquemas (`javascript:`, `file:`, `data:`...), rutas locales y enlaces con credenciales incrustadas, y siempre se abren en el navegador del sistema.
 
+### Adjuntos
+
+Los adjuntos se guardan dentro del archivo cifrado de la bóveda, nunca como archivos sueltos en disco. Límites: 5 MB por archivo y 25 MB por bóveda. Los campos ocultos y las API keys no llegan a las listas de la interfaz: cada valor se lee cuando se pide y las copias pasan por el portapapeles protegido.
+
 ### Checks de integridad de boveda
 
-La app valida estructura de boveda y detecta anomalias/corrupcion de timestamps.
+La app valida estructura de boveda, detecta anomalias/corrupcion de timestamps y avisa si una entrada apunta a un adjunto cuyo contenido falta.
+
+### Pasar a la 2.0 y volver atrás
+
+La primera vez que la 2.0 abre una bóveda 1.x guarda una copia en `keyping-vault.kp.bak-1` antes de migrarla. Una 1.3.1 todavía abre una bóveda 2.0, pero si la guarda pierde los adjuntos, las carpetas explícitas y las plantillas (los campos de las entradas se conservan). La 2.0 avisa de los adjuntos perdidos en el check de integridad. Las exportaciones usan el formato `.kpenc` v3 solo si la bóveda usa funciones de la 2.0; si no, siguen en v2 y la 1.3.1 puede importarlas. La autoactualización nunca baja de versión.
 
 ## Instalacion
 
@@ -104,7 +119,7 @@ Web con enlaces de descarga y cómo verificarlos: https://keyping.zula.dev
 
 En `keyping-ui/mobile` está la app móvil, diseñada para el teléfono (Angular + Capacitor). Comparte la bóveda y la exportación con el escritorio (`keyping-ui/core`), así que el mismo archivo `.kpenc` pasa las contraseñas del ordenador al móvil y al revés. No tiene permiso de internet, bloquea las capturas de pantalla y se bloquea al pasar a segundo plano.
 
-Disponible desde la 1.3.1 como APK firmado (`KeyPing-<versión>.apk`) en GitHub Releases y en https://keyping.zula.dev, con su línea en `SHA256SUMS.txt`. No se actualiza sola: instala el APK nuevo encima del anterior. Todavía no está en Google Play. Detalles: [keyping-ui/docs/MOVIL.md](keyping-ui/docs/MOVIL.md).
+Disponible desde la 1.3.1 como APK firmado (`KeyPing-<versión>.apk`) en GitHub Releases y en https://keyping.zula.dev, con su línea en `SHA256SUMS.txt`. Desde la 2.0 muestra API keys, notas, campos personalizados y adjuntos (solo consulta); los campos, etiquetas y adjuntos se editan en el escritorio. No se actualiza sola: instala el APK nuevo encima del anterior. Todavía no está en Google Play. Detalles: [keyping-ui/docs/MOVIL.md](keyping-ui/docs/MOVIL.md).
 
 ## Integridad de releases
 

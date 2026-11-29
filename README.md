@@ -33,11 +33,18 @@ Adding an account with the built-in generator (1.3.1):
 ## Features
 
 - Local-only encrypted vault (AES-256-GCM)
+- Entry types (2.0): passwords, API keys and secure notes
+- Nested folders with no depth limit (`Work/Client/Production`), with drag and drop
+- Custom fields (text, link or hidden), tags, expiry date with warning, pinned and recent entries
+- Encrypted attachments inside the vault (recovery codes, documents), up to 5 MB per file and 25 MB in total
+- Copy a folder as a `.env` block (asks for the master password, protected clipboard) or save it as a `.env` file
+- Templates to create entries with the same fields
+- Search over custom fields, tags and folder paths; compact list mode
+- Comboboxes for folders and tags: pick, search or create
 - Password similarity and reuse detection
 - Password health analysis and scoring
 - Version history per password
 - Advanced filtering and search
-- Folder organization with drag and drop
 - Secure clipboard with auto-wipe and history cleaning (Windows best effort)
 - Offline encrypted import/export
 - Auto-updates via GitHub Releases
@@ -83,9 +90,17 @@ Master lock applies escalating cooldown delays after failed unlock attempts. The
 
 Login and password-change links only accept `http` and `https`. Other schemes (`javascript:`, `file:`, `data:`...), local paths and links with embedded credentials are rejected, and links always open in the system browser.
 
+### Attachments
+
+Attachments are stored inside the encrypted vault file, never as loose files on disk. Limits: 5 MB per file and 25 MB per vault. Hidden custom fields and API keys are not sent to the interface lists: each value is read on demand, and copies go through the protected clipboard.
+
 ### Vault integrity checks
 
-The app validates vault structure and detects corruption/timestamp anomalies.
+The app validates vault structure and detects corruption/timestamp anomalies, and warns if an entry references an attachment whose content is missing.
+
+### Upgrading to 2.0 and going back
+
+The first time 2.0 opens a 1.x vault it keeps a copy as `keyping-vault.kp.bak-1` before migrating. A 1.3.1 install can still open a 2.0 vault, but if it saves it, it drops attachments, explicit folders and templates (entry fields are kept). 2.0 reports the lost attachments in the integrity check. Exports use the `.kpenc` v3 format only when the vault uses 2.0 features; otherwise they stay v2 and 1.3.1 can import them. The auto-updater never downgrades.
 
 ## Installation
 
@@ -104,7 +119,7 @@ Website with download links and verification steps: https://keyping.zula.dev
 
 A mobile app designed for the phone lives in `keyping-ui/mobile` (Angular + Capacitor). It shares the vault and export logic with the desktop app (`keyping-ui/core`), so the same `.kpenc` file moves your passwords between computer and phone in both directions. It has no internet permission, blocks screenshots and locks itself when it goes to the background.
 
-Available since 1.3.1 as a signed APK (`KeyPing-<version>.apk`) in GitHub Releases and on https://keyping.zula.dev, with its line in `SHA256SUMS.txt`. It does not update itself: install the new APK over the old one. It is not on Google Play yet. Details: [keyping-ui/docs/MOVIL.md](keyping-ui/docs/MOVIL.md) (Spanish).
+Available since 1.3.1 as a signed APK (`KeyPing-<version>.apk`) in GitHub Releases and on https://keyping.zula.dev, with its line in `SHA256SUMS.txt`. Since 2.0 it shows API keys, notes, custom fields and attachments (view only); custom fields, tags and attachments are edited on the desktop. It does not update itself: install the new APK over the old one. It is not on Google Play yet. Details: [keyping-ui/docs/MOVIL.md](keyping-ui/docs/MOVIL.md) (Spanish).
 
 ## Release Integrity
 
