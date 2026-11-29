@@ -555,8 +555,9 @@ handle('keyping:auth:setupFromImport', async (raw: unknown, password: unknown): 
   if (kind !== 'master') return { ok: false, reason: 'not-portable' };
 
   let entries: ImportEntry[];
+  let extras: Awaited<ReturnType<typeof parseImportPayload>>['extras'];
   try {
-    entries = (await parseImportPayload(raw, password)).entries;
+    ({ entries, extras } = await parseImportPayload(raw, password));
   } catch (err: any) {
     const msg = String(err?.message || '');
     if (msg === 'import-wrong-password') return { ok: false, reason: 'wrong-password' };
@@ -577,7 +578,8 @@ handle('keyping:auth:setupFromImport', async (raw: unknown, password: unknown): 
   let imported = 0;
   let importFailed = false;
   try {
-    imported = await overwriteVaultWithEntries(entries);
+    // Carpetas, adjuntos y demás datos 2.0 (exportación v3) se importan igual que desde Ajustes.
+    imported = await overwriteVaultWithEntries(entries, extras);
   } catch (err: any) {
     // La bóveda ya existe (vacía) con la contraseña del archivo: se puede importar desde Ajustes.
     console.error('[main] import after setup failed', err?.message);
