@@ -53,7 +53,7 @@ const IV_LEN = 12;
 const TAG_LEN = 16;
 export const CLIPBOARD_TTL_MS = 20_000;
 const MAX_ID_LENGTH = 128;
-const MAX_IMPORT_TEXT = 25 * 1024 * 1024;
+const MAX_IMPORT_TEXT = 64 * 1024 * 1024; // cabe una bóveda con 25 MB de adjuntos
 const PENDING_IMPORT_TTL_MS = 30 * 60 * 1000;
 
 /** Almacenamiento privado de la app (texto). Cada write debe ser atómico. */

@@ -1,0 +1,239 @@
+// KeyPing 2.0: carpetas anidadas, tipos, campos personalizados, adjuntos, .env, exportación v3 y
+// migración desde 1.x con copia previa. Todo con bóvedas temporales y datos ficticios.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'fs';
+import * as path from 'path';
+import {
+  allFolders,
+  deleteFolderInVault,
+  folderLineage,
+  moveFolderInVault,
+  normalizeFolderPath
+} from '../folders';
+import { classifyImport, usesV2Features } from '../export-format';
+import { envQuote, formatEnv, collectEnvLines } from '../env-export';
+import type { VaultData } from '../types';
+import { withDesktopVault } from './helpers';
+
+test('folder paths: normalización y linaje', () => {
+  assert.equal(normalizeFolderPath('  Nemulo /  Idama//Facturación '), 'Nemulo/Idama/Facturación');
+  assert.equal(normalizeFolderPath(''), '');
+  assert.equal(normalizeFolderPath(undefined), '');
+  assert.equal(normalizeFolderPath('Juegos'), 'Juegos');
+  assert.deepEqual(folderLineage('a/b/c'), ['a', 'a/b', 'a/b/c']);
+  assert.ok(normalizeFolderPath('x/'.repeat(800)).length <= 1024);
+});
+
+test('folders: mover, fusionar, borrar sin perder entradas', () => {
+  const v: VaultData = {
+    entries: [
+      { id: '1', createdAt: 1, length: 1, classMask: 1, hash: 'h', folder: 'Nemulo/Idama' },
+      { id: '2', createdAt: 1, length: 1, classMask: 1, hash: 'h', folder: 'Nemulo/Idama/Correo', active: false },
+      { id: '3', createdAt: 1, length: 1, classMask: 1, hash: 'h', folder: 'Nemulo' },
+      { id: '4', createdAt: 1, length: 1, classMask: 1, hash: 'h', folder: 'Nemulon' }
+    ],
+    folders: ['Nemulo/Idama/Vacía', 'Otra']
+  };
+  assert.deepEqual(allFolders(v), ['Nemulo', 'Nemulo/Idama', 'Nemulo/Idama/Vacía', 'Nemulon', 'Otra']);
+  assert.throws(() => moveFolderInVault(v, 'Nemulo', 'Nemulo/Idama/X'), /folder-into-itself/);
+  const r = moveFolderInVault(v, 'Nemulo/Idama', 'Clientes/Idama');
+  assert.equal(r.entries, 2); // también la versión antigua del historial
+  assert.equal(v.entries[0].folder, 'Clientes/Idama');
+  assert.equal(v.entries[1].folder, 'Clientes/Idama/Correo');
+  assert.equal(v.entries[3].folder, 'Nemulon', '«Nemulon» no está dentro de «Nemulo»');
+  assert.ok(v.folders!.includes('Clientes/Idama/Vacía'));
+  const d = deleteFolderInVault(v, 'Clientes');
+  assert.equal(d.entries, 2);
+  assert.equal(v.entries[0].folder, 'Idama');
+  assert.equal(v.entries[1].folder, 'Idama/Correo');
+  const d2 = deleteFolderInVault(v, 'Idama');
+  assert.equal(d2.entries, 2);
+  assert.equal(v.entries[0].folder, undefined, 'raíz = sin carpeta');
+  assert.equal(v.entries[1].folder, 'Correo');
+});
+
+test('.env: comillas y duplicados', () => {
+  assert.equal(envQuote('sk_live_123-abc'), 'sk_live_123-abc');
+  assert.equal(envQuote('a b"c'), '"a b\\"c"');
+  assert.equal(envQuote('l1\nl2'), '"l1\\nl2"');
+  const out = formatEnv([
+    { name: 'A', value: '1', entryId: 'x', source: 'secret' },
+    { name: 'A', value: '2', entryId: 'y', source: 'secret' }
+  ]);
+  assert.equal(out.count, 1);
+  assert.deepEqual(out.duplicates, ['A']);
+  assert.match(out.text, /^A=1\n# A repetida/);
+  const lines = collectEnvLines([
+    { id: '1', createdAt: 1, length: 1, classMask: 1, hash: '', folder: 'N/A', envName: 'KEY_ONE', secret: 'v1', kind: 'apiKey' },
+    { id: '2', createdAt: 1, length: 1, classMask: 1, hash: '', folder: 'N', secret: 'p', customFields: [
+      { id: 'f1', name: 'TWILIO_SID', type: 'text', value: 'AC1' },
+      { id: 'f2', name: 'Panel de uso', type: 'url', value: 'https://x.test' },
+      { id: 'f3', name: 'TOKEN_URL', type: 'url', value: 'https://y.test' }
+    ] },
+    { id: '3', createdAt: 1, length: 1, classMask: 1, hash: '', folder: 'Otra', envName: 'NO', secret: 'z' },
+    { id: '4', createdAt: 1, length: 1, classMask: 1, hash: '', folder: 'N', envName: 'OLD', secret: 'z', active: false }
+  ], 'N');
+  assert.deepEqual(lines.map(l => l.name), ['TWILIO_SID', 'KEY_ONE']);
+});
+
+test('desktop: tipos, salud solo con contraseñas, campos ocultos con historial', async () => {
+  await withDesktopVault(async ({ vault }) => {
+    const pwd = await vault.addPasswordToVault('Contraseña-Ficticia-1!', { label: 'Web' });
+    const key = await vault.addPasswordToVault('sk_test_Contraseña-Ficticia-1!', {
+      label: 'Twilio', kind: 'apiKey', folder: ' Nemulo / Ahmed ', envName: 'TWILIO_AUTH_TOKEN', tags: ['producción', 'Producción', ' '],
+      expiresAt: Date.UTC(2027, 0, 15),
+      customFields: [
+        { name: 'Panel de uso', type: 'url', value: 'https://console.twilio.example/usage' },
+        { name: 'Account SID', type: 'hidden', value: 'AC-ficticio-1' }
+      ]
+    });
+    assert.equal(key.kind, 'apiKey');
+    assert.equal(key.folder, 'Nemulo/Ahmed');
+    assert.deepEqual(key.tags, ['producción']);
+    assert.equal(key.customFields.length, 2);
+    await assert.rejects(vault.addPasswordToVault('', { kind: 'apiKey' }), /invalid-password/);
+    await assert.rejects(vault.addPasswordToVault('x', { kind: 'apiKey', customFields: [{ name: 'u', type: 'url', value: 'javascript:alert(1)' }] }), /invalid-url/);
+    await assert.rejects(vault.addPasswordToVault('x', { kind: 'apiKey', envName: '1-MAL' }), /invalid-env-name/);
+    const note = await vault.addPasswordToVault('código-1\ncódigo-2\n'.repeat(500), { label: 'Recuperación', kind: 'note' });
+    assert.equal(note.kind, 'note');
+    const doc = await vault.addPasswordToVault('', { label: 'Contrato', kind: 'document' });
+    assert.equal(doc.secret, '');
+
+    const hashes = await vault.getPasswordHashes();
+    assert.deepEqual(hashes.map((h: any) => h.id), [pwd.id], 'la salud y los duplicados solo ven contraseñas');
+
+    // Cambiar un campo oculto crea versión; cambiar uno visible, no.
+    const hidden = key.customFields.find((f: any) => f.type === 'hidden');
+    const v2 = await vault.updateEntryMeta(key.id, {
+      customFields: key.customFields.map((f: any) => (f.id === hidden.id ? { ...f, value: 'AC-ficticio-2' } : f))
+    });
+    assert.notEqual(v2.id, key.id);
+    assert.equal(v2.previousId, key.id);
+    assert.equal(await vault.getCustomFieldValue(v2.id, hidden.id), 'AC-ficticio-2');
+    const v3 = await vault.updateEntryMeta(v2.id, { label: 'Twilio prod', pinned: true });
+    assert.equal(v3.id, v2.id);
+    assert.equal(v3.pinned, true);
+    const restored = await vault.restorePasswordVersion(key.id);
+    assert.equal(await vault.getCustomFieldValue(restored.id, hidden.id), 'AC-ficticio-1');
+    assert.equal(restored.label, 'Twilio prod', 'los metadatos visibles se conservan');
+    assert.equal((await vault.getPasswordHistory(restored.id)).length, 3);
+
+    // Quitar la caducidad y el tipo
+    const noExp = await vault.updateEntryMeta(restored.id, { expiresAt: null });
+    assert.equal(noExp.expiresAt, undefined);
+    await assert.rejects(vault.updateEntryMeta(doc.id, { kind: 'password' }), /invalid-password/);
+  });
+});
+
+test('desktop: adjuntos cifrados, límites, huella y borrado real', async () => {
+  await withDesktopVault(async ({ vault, paths }) => {
+    const e = await vault.addPasswordToVault('', { label: 'Escaneo', kind: 'document' });
+    const content = Buffer.from('CLAVE-DE-RECUPERACION-FICTICIA-0001\n'.repeat(1000));
+    const meta = await vault.addAttachment(e.id, { name: 'recuperacion.txt', mime: 'text/plain', dataBase64: content.toString('base64') });
+    assert.equal(meta.size, content.length);
+    assert.match(meta.sha256, /^[0-9a-f]{64}$/);
+    const raw = readFileSync(path.join(paths.dataDir(), 'keyping-vault.kp'));
+    assert.ok(!raw.includes(Buffer.from('CLAVE-DE-RECUPERACION')), 'el adjunto no queda en claro en disco');
+    assert.ok(!raw.includes(Buffer.from(content.toString('base64').slice(0, 40))), 'ni en base64');
+    const got = await vault.getAttachmentData(e.id, meta.id);
+    assert.equal(Buffer.from(got.dataBase64, 'base64').toString(), content.toString());
+
+    const big = Buffer.alloc(5 * 1024 * 1024 + 1, 1).toString('base64');
+    await assert.rejects(vault.addAttachment(e.id, { name: 'grande.bin', dataBase64: big }), /attachment-too-large/);
+    const four = Buffer.alloc(4 * 1024 * 1024, 7).toString('base64');
+    for (let i = 0; i < 6; i++) await vault.addAttachment(e.id, { name: `p${i}.bin`, dataBase64: four });
+    await assert.rejects(vault.addAttachment(e.id, { name: 'p7.bin', dataBase64: four }), /attachment-vault-full/);
+    const usage = await vault.getAttachmentUsage();
+    assert.ok(usage.used <= usage.limit);
+
+    // El adjunto sigue en versiones anteriores del historial hasta que se quita: entonces desaparece de todas.
+    const v2 = await vault.replacePasswordForEntry(e.id, 'nota nueva');
+    assert.equal(v2.attachments.length, 7);
+    assert.equal(await vault.renameAttachment(v2.id, meta.id, 'recuperación.txt'), true);
+    assert.equal(await vault.removeAttachment(v2.id, meta.id), true);
+    assert.equal(await vault.getAttachmentData(e.id, meta.id), null);
+    const all = await vault.getVaultEntries();
+    assert.ok(all.every((x: any) => !(x.attachments || []).some((a: any) => a.id === meta.id)));
+  });
+});
+
+test('desktop: carpetas persistentes y .env', async () => {
+  await withDesktopVault(async ({ vault }) => {
+    await vault.createFolder('Nemulo/Idama/Vacía');
+    await vault.addPasswordToVault('sk-ficticia-1', { kind: 'apiKey', folder: 'Nemulo', envName: 'OPENAI_API_KEY' });
+    await vault.addPasswordToVault('tok "raro"', { kind: 'apiKey', folder: 'Nemulo/Ahmed', envName: 'TWILIO_AUTH_TOKEN' });
+    assert.deepEqual(await vault.listFolders(), ['Nemulo', 'Nemulo/Ahmed', 'Nemulo/Idama', 'Nemulo/Idama/Vacía']);
+    await vault.moveFolder('Nemulo/Idama', 'Clientes/Idama');
+    assert.deepEqual(await vault.listFolders(), ['Clientes', 'Clientes/Idama', 'Clientes/Idama/Vacía', 'Nemulo', 'Nemulo/Ahmed']);
+    const env = await vault.getEnvBlock('Nemulo', 'prueba');
+    assert.equal(env.count, 2);
+    assert.equal(env.text, '# prueba\nOPENAI_API_KEY=sk-ficticia-1\nTWILIO_AUTH_TOKEN="tok \\"raro\\""\n');
+    await vault.deleteFolder('Clientes/Idama/Vacía');
+    assert.ok(!(await vault.listFolders()).includes('Clientes/Idama/Vacía'));
+  });
+});
+
+test('export/import 2.0: v3 con adjuntos y carpetas; v2 si no hay nada nuevo', async () => {
+  let payload: any;
+  await withDesktopVault(async ({ vault }) => {
+    await vault.addPasswordToVault('Solo-Contraseña-1!', { label: 'Antigua', folder: 'Juegos' });
+    const plain = await vault.exportVaultWithPassword('Export-Ficticio-1');
+    assert.equal(plain.format, 'keyping-export-v2', 'sin funciones nuevas sigue siendo compatible con 1.x');
+
+    const e = await vault.addPasswordToVault('', { label: 'Doc', kind: 'document', folder: 'Nemulo/Idama' });
+    await vault.addAttachment(e.id, { name: 'a.txt', dataBase64: Buffer.from('hola').toString('base64') });
+    await vault.createFolder('Nemulo/Vacía');
+    payload = await vault.exportVaultWithPassword('Export-Ficticio-1');
+    assert.equal(payload.format, 'keyping-export-v3');
+    assert.equal(classifyImport(JSON.stringify(payload)).kind, 'master');
+  });
+  await withDesktopVault(async ({ vault }) => {
+    const parsed = await vault.parseImportPayload(JSON.stringify(payload), 'Export-Ficticio-1');
+    assert.equal(parsed.entries.length, 2);
+    assert.ok(parsed.extras.attachments);
+    // Fusionar dos veces: ids de adjunto nuevos, sin choques, contenido intacto.
+    await vault.mergeVaultEntries(parsed.entries, parsed.extras);
+    await vault.mergeVaultEntries(parsed.entries, parsed.extras);
+    const docs = (await vault.getVaultEntries()).filter((x: any) => x.kind === 'document');
+    assert.equal(docs.length, 2);
+    assert.notEqual(docs[0].attachments[0].id, docs[1].attachments[0].id);
+    for (const d of docs) {
+      const got = await vault.getAttachmentData(d.id, d.attachments[0].id);
+      assert.equal(Buffer.from(got.dataBase64, 'base64').toString(), 'hola');
+    }
+    assert.ok((await vault.listFolders()).includes('Nemulo/Vacía'));
+    // Sobrescribir conserva ids
+    const n = await vault.overwriteVaultWithEntries(parsed.entries, parsed.extras);
+    assert.equal(n, 2);
+    const doc = (await vault.getVaultEntries()).find((x: any) => x.kind === 'document');
+    assert.ok(await vault.getAttachmentData(doc.id, doc.attachments[0].id));
+  });
+});
+
+test('versión 1.x rechaza un .kpenc v3 en vez de perder datos', () => {
+  // classifyImport de 1.3.1 solo acepta 'keyping-export-v2'; reproducimos su condición.
+  const v3 = { format: 'keyping-export-v3', enc: 'master', iterations: 600000, salt: 'AA==', data: 'AA==' };
+  const accepted131 = v3.format === 'keyping-export-v2' || Array.isArray((v3 as any).entries);
+  assert.equal(accepted131, false);
+  assert.equal(usesV2Features({ entries: [{ id: '1', createdAt: 1, length: 1, classMask: 1, hash: '' }] }), false);
+  assert.equal(usesV2Features({ entries: [{ id: '1', createdAt: 1, length: 1, classMask: 1, hash: '', tags: ['x'] }] }), true);
+});
+
+test('migración 1.x → 2.0: copia cifrada idéntica antes de escribir, idempotente', async () => {
+  await withDesktopVault(async ({ vault, file }) => {
+    // Bóveda 1.x: sin schemaVersion.
+    await file.saveVault({ entries: [{ id: 'a', createdAt: Date.now(), length: 3, classMask: 1, hash: 'x', secret: 'abc', folder: 'Trabajo/Cliente' }], hashVersion: 'hmac-sha256-v1' });
+    const before = readFileSync(file.vaultPath());
+    const r1 = await vault.runStartupMigrations();
+    assert.equal(r1.backedUp, true);
+    assert.ok(readFileSync(file.legacyBackupPath()).equals(before), 'la copia es el archivo 1.x byte a byte');
+    const after = await file.loadVault();
+    assert.equal(after.schemaVersion, 2);
+    assert.equal(after.entries[0].folder, 'Trabajo/Cliente', 'un nombre antiguo con «/» pasa a subcarpeta sin cambiar el dato');
+    const r2 = await vault.runStartupMigrations();
+    assert.equal(r2.backedUp, false);
+    assert.ok(existsSync(file.legacyBackupPath()));
+    assert.equal((await vault.checkVaultIntegrity()).status, 'ok');
+  });
+});

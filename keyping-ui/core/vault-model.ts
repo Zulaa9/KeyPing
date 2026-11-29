@@ -1,15 +1,26 @@
 // Modelo de la bóveda (núcleo compartido): validación, historial encadenado, mapeo de
 // importaciones y datos de exportación. Sin E/S ni criptografía de plataforma: el hash de cada
 // entrada y los identificadores se inyectan.
-import type { VaultData, VaultEntry } from './types';
+import type { AttachmentMeta, CustomField, CustomFieldType, EntryKind, EntryTemplate, TemplateField, VaultData, VaultEntry } from './types';
 import { normalizeStoredUrl, tryNormalizeStoredUrl } from './url-utils';
 import { normalizePattern } from './similarity';
+import { MAX_FOLDER_PATH_LENGTH, normalizeFolderPath, sanitizeFolderList } from './folders';
 
 export const HASH_VERSION = 'hmac-sha256-v1';
 export const MAX_SECRET_LENGTH = 4096;
 export const MAX_TEXT_LENGTH = 512;
-export const MAX_FOLDER_LENGTH = 256;
+export const MAX_FOLDER_LENGTH = MAX_FOLDER_PATH_LENGTH;
 export const DEFAULT_MAX_HISTORY = 20;
+export const SCHEMA_VERSION = 2;
+/** Notas seguras: claves de recuperación, códigos de respaldo, frases semilla... */
+export const MAX_NOTE_LENGTH = 65_536;
+export const MAX_FIELD_VALUE_LENGTH = 16_384; // cabe una clave SSH privada
+export const MAX_FIELD_NAME_LENGTH = 64;
+export const MAX_CUSTOM_FIELDS = 50;
+export const MAX_TAGS = 20;
+export const MAX_TAG_LENGTH = 48;
+export const MAX_TEMPLATES = 200;
+export const ENTRY_KINDS: readonly EntryKind[] = ['password', 'apiKey', 'note', 'document'];
 
 export type ImportEntry = Partial<VaultEntry> & { password?: string; secret?: string };
 
@@ -24,6 +35,14 @@ export type EntryMetaInput = {
   iconName?: string;
   iconSource?: 'auto' | 'manual';
   detectedService?: string;
+  // 2.0
+  kind?: EntryKind;
+  customFields?: Partial<CustomField>[];
+  tags?: string[];
+  expiresAt?: number | null;
+  pinned?: boolean;
+  templateId?: string | null;
+  envName?: string | null;
 };
 
 export type SecretHasher = (secret: string) => string;
@@ -68,6 +87,141 @@ export function validateSecret(pwd: unknown): string {
   return pwd;
 }
 
+export function entryKind(e: { kind?: unknown } | null | undefined): EntryKind {
+  const k = e?.kind;
+  return typeof k === 'string' && (ENTRY_KINDS as readonly string[]).includes(k) ? (k as EntryKind) : 'password';
+}
+
+/** Los análisis de salud, reutilización y similitud solo tienen sentido con contraseñas. */
+export function isPasswordEntry(e: { kind?: unknown }): boolean {
+  return entryKind(e) === 'password';
+}
+
+/**
+ * Valida el secreto principal según el tipo: contraseña y API key obligatorios (máx. 4096),
+ * nota segura obligatoria (máx. 64 KiB) y documento opcional (una nota que acompaña a los adjuntos).
+ */
+export function validateSecretForKind(value: unknown, kind: EntryKind): string {
+  if (kind === 'password' || kind === 'apiKey') return validateSecret(value);
+  if (value === undefined || value === null) value = '';
+  if (typeof value !== 'string') throw new Error('invalid-password');
+  if (kind === 'note' && !value) throw new Error('invalid-password');
+  if (value.length > MAX_NOTE_LENGTH) throw new Error('password-too-long');
+  return value;
+}
+
+export function sanitizeKind(value: unknown): EntryKind | undefined {
+  return typeof value === 'string' && (ENTRY_KINDS as readonly string[]).includes(value) ? (value as EntryKind) : undefined;
+}
+
+function sanitizeFieldType(value: unknown): CustomFieldType {
+  return value === 'url' || value === 'hidden' ? value : 'text';
+}
+
+/**
+ * Campos personalizados: nombre obligatorio, enlaces solo http(s) seguros (si no, `invalid-url:*`),
+ * ids estables (se generan con `uuid` si faltan o se repiten).
+ */
+export function sanitizeCustomFields(value: unknown, uuid: IdFactory, strictUrls = true): CustomField[] {
+  if (!Array.isArray(value)) return [];
+  const out: CustomField[] = [];
+  const ids = new Set<string>();
+  for (const raw of value) {
+    if (out.length >= MAX_CUSTOM_FIELDS) break;
+    if (!raw || typeof raw !== 'object') continue;
+    const name = optText((raw as any).name, MAX_FIELD_NAME_LENGTH)?.trim();
+    if (!name) continue;
+    const type = sanitizeFieldType((raw as any).type);
+    let v = typeof (raw as any).value === 'string' ? (raw as any).value as string : '';
+    if (v.length > MAX_FIELD_VALUE_LENGTH) v = v.slice(0, MAX_FIELD_VALUE_LENGTH);
+    if (type === 'url' && v) {
+      v = strictUrls ? normalizeStoredUrl(v) || '' : (tryNormalizeStoredUrl(v) || '');
+    }
+    let id = typeof (raw as any).id === 'string' && (raw as any).id && (raw as any).id.length <= 128 ? (raw as any).id : uuid();
+    if (ids.has(id)) id = uuid();
+    ids.add(id);
+    out.push({ id, name, type, value: v });
+  }
+  return out;
+}
+
+export function sanitizeTags(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Map<string, string>();
+  for (const raw of value) {
+    if (typeof raw !== 'string') continue;
+    const t = raw.replace(/\s+/g, ' ').trim().slice(0, MAX_TAG_LENGTH);
+    if (!t) continue;
+    const key = t.toLocaleLowerCase();
+    if (!seen.has(key)) seen.set(key, t);
+    if (seen.size >= MAX_TAGS) break;
+  }
+  return [...seen.values()];
+}
+
+export const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+
+/** Nombre de variable de entorno válido; '' para quitarlo; undefined si no viene. Lanza si no es válido. */
+export function sanitizeEnvName(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string') return undefined;
+  const v = value.trim();
+  if (!v) return '';
+  if (!ENV_NAME_RE.test(v)) throw new Error('invalid-env-name');
+  return v;
+}
+
+export function sanitizeExpiry(value: unknown): number | undefined {
+  if (value === null || value === undefined || value === '') return undefined;
+  const n = typeof value === 'number' ? value : NaN;
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  // Entre 2000 y 2200: evita fechas absurdas por errores de entrada.
+  if (n < 946_684_800_000 || n > 7_258_118_400_000) return undefined;
+  return Math.round(n);
+}
+
+export function sanitizeAttachmentMeta(value: unknown): AttachmentMeta[] {
+  if (!Array.isArray(value)) return [];
+  const out: AttachmentMeta[] = [];
+  const ids = new Set<string>();
+  for (const raw of value) {
+    if (!raw || typeof raw !== 'object') continue;
+    const id = typeof raw.id === 'string' && /^[A-Za-z0-9-]{8,128}$/.test(raw.id) ? raw.id : null;
+    if (!id || ids.has(id)) continue;
+    ids.add(id);
+    out.push({
+      id,
+      name: optText(raw.name, 255) || 'archivo',
+      mime: optText(raw.mime, 128) || 'application/octet-stream',
+      size: typeof raw.size === 'number' && raw.size >= 0 ? Math.round(raw.size) : 0,
+      addedAt: optTimestamp(raw.addedAt) ?? 0,
+      sha256: typeof raw.sha256 === 'string' && /^[0-9a-f]{64}$/.test(raw.sha256) ? raw.sha256 : ''
+    });
+  }
+  return out;
+}
+
+export function sanitizeTemplates(value: unknown, uuid: IdFactory): EntryTemplate[] {
+  if (!Array.isArray(value)) return [];
+  const out: EntryTemplate[] = [];
+  const ids = new Set<string>();
+  for (const raw of value) {
+    if (out.length >= MAX_TEMPLATES) break;
+    if (!raw || typeof raw !== 'object') continue;
+    const name = optText(raw.name, 64)?.trim();
+    if (!name) continue;
+    let id = typeof raw.id === 'string' && raw.id && raw.id.length <= 128 && !raw.id.startsWith('builtin:') ? raw.id : uuid();
+    if (ids.has(id)) id = uuid();
+    ids.add(id);
+    const fields: TemplateField[] = (Array.isArray(raw.fields) ? raw.fields : [])
+      .filter((f: any) => f && typeof f === 'object' && typeof f.name === 'string' && f.name.trim())
+      .slice(0, MAX_CUSTOM_FIELDS)
+      .map((f: any) => ({ name: f.name.trim().slice(0, MAX_FIELD_NAME_LENGTH), type: sanitizeFieldType(f.type) }));
+    out.push({ id, name, kind: sanitizeKind(raw.kind) ?? 'password', icon: optText(raw.icon, 64), fields });
+  }
+  return out;
+}
+
 /** Normaliza los metadatos de una entrada. Lanza `invalid-url:*` si un enlace no es seguro. */
 export function sanitizeMeta(input: EntryMetaInput | undefined | null): EntryMetaInput {
   const src = (input && typeof input === 'object') ? input : {};
@@ -77,11 +231,19 @@ export function sanitizeMeta(input: EntryMetaInput | undefined | null): EntryMet
     passwordChangeUrl: normalizeStoredUrl(src.passwordChangeUrl),
     username: optText(src.username),
     email: optText(src.email),
-    folder: optText(src.folder, MAX_FOLDER_LENGTH),
+    folder: src.folder === undefined || src.folder === null ? undefined : normalizeFolderPath(src.folder),
     twoFactorEnabled: typeof src.twoFactorEnabled === 'boolean' ? src.twoFactorEnabled : undefined,
     iconName: optText(src.iconName, 128),
     iconSource: optIconSource(src.iconSource),
-    detectedService: optText(src.detectedService, 128)
+    detectedService: optText(src.detectedService, 128),
+    kind: sanitizeKind(src.kind),
+    // Los campos personalizados necesitan ids: los genera quien aplica el cambio (VaultOps).
+    customFields: Array.isArray(src.customFields) ? src.customFields : undefined,
+    tags: Array.isArray(src.tags) ? sanitizeTags(src.tags) : undefined,
+    expiresAt: src.expiresAt === null ? null : (src.expiresAt === undefined ? undefined : (sanitizeExpiry(src.expiresAt) ?? null)),
+    pinned: typeof src.pinned === 'boolean' ? src.pinned : undefined,
+    templateId: src.templateId === null ? null : optText(src.templateId, 128),
+    envName: src.envName === null ? null : sanitizeEnvName(src.envName)
   };
 }
 
@@ -126,7 +288,40 @@ export function parseVaultJson(json: string, uuid: IdFactory): VaultData {
   }
   const data = migrateVault(raw, uuid);
   if (typeof raw.hashVersion === 'string') data.hashVersion = raw.hashVersion;
+  copyVaultExtras(raw, data, uuid);
   return data;
+}
+
+/** Conserva los datos de nivel superior de la 2.0 (carpetas, plantillas, adjuntos, versión de esquema). */
+export function copyVaultExtras(raw: any, data: VaultData, uuid: IdFactory): void {
+  if (typeof raw?.schemaVersion === 'number' && Number.isFinite(raw.schemaVersion)) data.schemaVersion = raw.schemaVersion;
+  if (Array.isArray(raw?.folders)) data.folders = sanitizeFolderList(raw.folders);
+  if (Array.isArray(raw?.templates)) data.templates = sanitizeTemplates(raw.templates, uuid);
+  if (raw?.attachments && typeof raw.attachments === 'object' && !Array.isArray(raw.attachments)) {
+    const blobs: Record<string, string> = {};
+    for (const [id, b64] of Object.entries(raw.attachments)) {
+      if (typeof b64 === 'string' && /^[A-Za-z0-9-]{8,128}$/.test(id)) blobs[id] = b64;
+    }
+    data.attachments = blobs;
+  }
+}
+
+/** Ids de adjunto referenciados por alguna entrada (también versiones antiguas del historial). */
+export function referencedAttachmentIds(entries: VaultEntry[]): Set<string> {
+  const ids = new Set<string>();
+  for (const e of entries) for (const a of e.attachments || []) ids.add(a.id);
+  return ids;
+}
+
+/** Quita el contenido de adjuntos que ya no usa ninguna entrada. Devuelve cuántos se han quitado. */
+export function pruneAttachments(vault: VaultData): number {
+  if (!vault.attachments) return 0;
+  const used = referencedAttachmentIds(vault.entries);
+  let removed = 0;
+  for (const id of Object.keys(vault.attachments)) {
+    if (!used.has(id)) { delete vault.attachments[id]; removed++; }
+  }
+  return removed;
 }
 
 export function isPlausibleTimestamp(ts: any, now: number): boolean {
@@ -214,17 +409,28 @@ export function enforceHistoryLimit(
 
 /** Datos que se exportan: toda la bóveda o solo la versión vigente de cada cadena. */
 export function dataForExport(vault: VaultData, includeHistory: boolean): VaultData {
-  if (includeHistory) return vault;
-
-  const chains = collectChains(vault.entries);
-  const trimmed: VaultEntry[] = [];
-  for (const chain of chains) {
-    const current = chain.find(e => e.active !== false) || chain[0];
-    const copy = { ...current };
-    delete copy.previousId;
-    trimmed.push(copy);
+  let entries: VaultEntry[];
+  if (includeHistory) {
+    entries = vault.entries;
+  } else {
+    const chains = collectChains(vault.entries);
+    entries = [];
+    for (const chain of chains) {
+      const current = chain.find(e => e.active !== false) || chain[0];
+      const copy = { ...current };
+      delete copy.previousId;
+      entries.push(copy);
+    }
   }
-  return { entries: trimmed, hashVersion: vault.hashVersion };
+  const out: VaultData = { entries, hashVersion: vault.hashVersion, schemaVersion: SCHEMA_VERSION };
+  if (vault.folders?.length) out.folders = vault.folders;
+  if (vault.templates?.length) out.templates = vault.templates;
+  const used = referencedAttachmentIds(entries);
+  if (used.size && vault.attachments) {
+    out.attachments = {};
+    for (const id of used) if (vault.attachments[id]) out.attachments[id] = vault.attachments[id];
+  }
+  return out;
 }
 
 /**
@@ -239,7 +445,7 @@ export function mapImportedEntries(
   rawEntries: ImportEntry[],
   hash: SecretHasher,
   uuid: IdFactory,
-  opts: { keepIds: boolean },
+  opts: { keepIds: boolean; attachmentIdMap?: Map<string, string> },
   now: () => number = Date.now
 ): VaultEntry[] {
   const idMap = new Map<string, string>();
@@ -255,9 +461,14 @@ export function mapImportedEntries(
   const out: VaultEntry[] = [];
   const seen = new Set<string>();
   for (const raw of rawEntries) {
+    const kind = entryKind(raw);
     const pwdRaw = (raw as any).password ?? raw.secret ?? (raw as any).pwd;
-    if (typeof pwdRaw !== 'string' || !pwdRaw || pwdRaw.length > MAX_SECRET_LENGTH) continue;
-    const pwd = pwdRaw;
+    let pwd: string;
+    try {
+      pwd = validateSecretForKind(pwdRaw, kind);
+    } catch {
+      continue;
+    }
 
     const oldId = typeof raw.id === 'string' && raw.id ? raw.id : null;
     let id = oldId ? idMap.get(oldId)! : uuid();
@@ -287,11 +498,34 @@ export function mapImportedEntries(
       passwordChangeUrl: tryNormalizeStoredUrl(raw.passwordChangeUrl) || undefined,
       username: optText(raw.username ?? (raw as any).user),
       email: optText(raw.email),
-      folder: optText(raw.folder, MAX_FOLDER_LENGTH),
+      folder: normalizeFolderPath(raw.folder) || undefined,
       iconName: optText(raw.iconName, 128),
       iconSource: optIconSource(raw.iconSource),
-      detectedService: optText(raw.detectedService, 128)
+      detectedService: optText(raw.detectedService, 128),
+      ...extrasFromRaw(raw, kind, uuid, opts.attachmentIdMap)
     });
   }
+  return out;
+}
+
+/** Campos 2.0 de una entrada importada, sin claves vacías (las entradas 1.x quedan idénticas). */
+function extrasFromRaw(raw: any, kind: EntryKind, uuid: IdFactory, attachmentIdMap?: Map<string, string>): Partial<VaultEntry> {
+  const out: Partial<VaultEntry> = {};
+  if (kind !== 'password') out.kind = kind;
+  const fields = sanitizeCustomFields(raw.customFields, uuid, false);
+  if (fields.length) out.customFields = fields;
+  let atts = sanitizeAttachmentMeta(raw.attachments);
+  if (attachmentIdMap) {
+    atts = atts.filter(a => attachmentIdMap.has(a.id)).map(a => ({ ...a, id: attachmentIdMap.get(a.id)! }));
+  }
+  if (atts.length) out.attachments = atts;
+  const tags = sanitizeTags(raw.tags);
+  if (tags.length) out.tags = tags;
+  const exp = sanitizeExpiry(raw.expiresAt);
+  if (exp) out.expiresAt = exp;
+  if (raw.pinned === true) out.pinned = true;
+  const tpl = optText(raw.templateId, 128);
+  if (tpl) out.templateId = tpl;
+  if (typeof raw.envName === 'string' && ENV_NAME_RE.test(raw.envName.trim())) out.envName = raw.envName.trim();
   return out;
 }

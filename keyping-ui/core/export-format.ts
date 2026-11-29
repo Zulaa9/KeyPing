@@ -11,12 +11,23 @@
 // con la clave de sesión de la bóveda que lo creó; solo se abre en esa misma bóveda.
 //
 // Texto plano: un array de entradas o { entries: [...] } (importación de otras herramientas).
+//
+// 2.0: si la bóveda usa algo nuevo (tipos, campos, adjuntos, etiquetas, caducidad, plantillas o
+// carpetas vacías), el portable se marca «keyping-export-v3» y el nativo «keyping-export-native-v2».
+// El cifrado es idéntico; el cambio de nombre hace que una versión 1.x rechace el archivo con un error
+// en vez de importarlo perdiendo datos. Sin nada nuevo se sigue escribiendo v2 (compatible con 1.x).
 import { CryptoProvider } from './crypto-provider';
 import { concatBytes, fromBase64, toBase64, utf8Decode, utf8Encode, wipe } from './bytes';
 import type { ImportEntry } from './vault-model';
+import type { VaultData, VaultEntry } from './types';
+import type { ImportExtras } from './vault-ops';
 
 export const EXPORT_FORMAT_PORTABLE = 'keyping-export-v2';
+export const EXPORT_FORMAT_PORTABLE_V3 = 'keyping-export-v3';
 export const EXPORT_FORMAT_NATIVE = 'keyping-export-v1';
+export const EXPORT_FORMAT_NATIVE_V2 = 'keyping-export-native-v2';
+const PORTABLE_FORMATS = [EXPORT_FORMAT_PORTABLE, EXPORT_FORMAT_PORTABLE_V3];
+const NATIVE_FORMATS = [EXPORT_FORMAT_NATIVE, EXPORT_FORMAT_NATIVE_V2];
 export const EXPORT_EXTENSION_PORTABLE = '.kpenc';
 export const EXPORT_EXTENSION_NATIVE = '.keyping';
 export const EXPORT_MIME = 'application/json';
@@ -35,7 +46,23 @@ export type ImportClassification =
   | { kind: 'native'; vault: string }
   | { kind: 'plain'; raw: string };
 
-/** Valida la cabecera v2 (mismo criterio que el escritorio 1.3.1). */
+const V2_ENTRY_KEYS: (keyof VaultEntry)[] = ['kind', 'customFields', 'attachments', 'tags', 'expiresAt', 'pinned', 'templateId', 'envName'];
+
+/** ¿Usa la bóveda algo que una versión 1.x perdería al importarla? */
+export function usesV2Features(data: Pick<VaultData, 'entries' | 'templates' | 'attachments' | 'folders'>): boolean {
+  if (data.templates?.length || (data.attachments && Object.keys(data.attachments).length) || data.folders?.length) return true;
+  return data.entries.some(e => V2_ENTRY_KEYS.some(k => e[k] !== undefined && e[k] !== false));
+}
+
+export function portableFormatFor(data: Pick<VaultData, 'entries' | 'templates' | 'attachments' | 'folders'>): string {
+  return usesV2Features(data) ? EXPORT_FORMAT_PORTABLE_V3 : EXPORT_FORMAT_PORTABLE;
+}
+
+export function nativeFormatFor(data: Pick<VaultData, 'entries' | 'templates' | 'attachments' | 'folders'>): string {
+  return usesV2Features(data) ? EXPORT_FORMAT_NATIVE_V2 : EXPORT_FORMAT_NATIVE;
+}
+
+/** Valida la cabecera v2/v3 (mismo criterio que el escritorio 1.3.1). */
 export function assertMasterPayload(parsed: any): MasterExportPayload {
   if (
     typeof parsed?.salt !== 'string' ||
@@ -45,7 +72,7 @@ export function assertMasterPayload(parsed: any): MasterExportPayload {
     throw new Error('invalid-import-file');
   }
   return {
-    format: EXPORT_FORMAT_PORTABLE,
+    format: parsed.format === EXPORT_FORMAT_PORTABLE_V3 ? EXPORT_FORMAT_PORTABLE_V3 : EXPORT_FORMAT_PORTABLE,
     enc: 'master',
     iterations: typeof parsed.iterations === 'number' ? parsed.iterations : EXPORT_PBKDF2_ITER,
     salt: parsed.salt,
@@ -62,10 +89,10 @@ export function classifyImport(raw: string): ImportClassification {
   } catch {
     throw new Error('invalid-import-file');
   }
-  if (parsed?.format === EXPORT_FORMAT_PORTABLE && parsed?.enc === 'master') {
+  if (PORTABLE_FORMATS.includes(parsed?.format) && parsed?.enc === 'master') {
     return { kind: 'master', payload: assertMasterPayload(parsed) };
   }
-  if (parsed?.format === EXPORT_FORMAT_NATIVE && typeof parsed?.vault === 'string') {
+  if (NATIVE_FORMATS.includes(parsed?.format) && typeof parsed?.vault === 'string') {
     return { kind: 'native', vault: parsed.vault };
   }
   if (Array.isArray(parsed?.entries) || Array.isArray(parsed)) {
@@ -118,9 +145,9 @@ export async function decryptMasterExport(
 }
 
 /** Texto exacto del archivo .kpenc (el escritorio escribe JSON.stringify(payload)). */
-export function serializeMasterExport(payload: { salt: string; iterations: number; data: string }): string {
+export function serializeMasterExport(payload: { salt: string; iterations: number; data: string; format?: string }): string {
   return JSON.stringify({
-    format: EXPORT_FORMAT_PORTABLE,
+    format: payload.format === EXPORT_FORMAT_PORTABLE_V3 ? EXPORT_FORMAT_PORTABLE_V3 : EXPORT_FORMAT_PORTABLE,
     enc: 'master',
     iterations: payload.iterations,
     salt: payload.salt,
@@ -142,6 +169,23 @@ export function entriesFromJson(json: string): ImportEntry[] {
   const list = Array.isArray(data) ? data : data?.entries;
   if (!Array.isArray(list)) throw new Error('invalid-import-file');
   return list.filter((e: any) => e && typeof e === 'object' && !Array.isArray(e));
+}
+
+/** Entradas y, si las hay, carpetas, plantillas y adjuntos de una exportación 2.0. */
+export function bundleFromJson(json: string): { entries: ImportEntry[]; extras: ImportExtras } {
+  const entries = entriesFromJson(json);
+  const extras: ImportExtras = {};
+  try {
+    const data = JSON.parse(json);
+    if (data && !Array.isArray(data)) {
+      if (Array.isArray(data.folders)) extras.folders = data.folders.filter((f: unknown) => typeof f === 'string');
+      if (Array.isArray(data.templates)) extras.templates = data.templates;
+      if (data.attachments && typeof data.attachments === 'object' && !Array.isArray(data.attachments)) extras.attachments = data.attachments;
+    }
+  } catch {
+    // entriesFromJson ya ha validado el JSON
+  }
+  return { entries, extras };
 }
 
 export function limitImport(entries: ImportEntry[]): ImportEntry[] {
