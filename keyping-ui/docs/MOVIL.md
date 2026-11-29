@@ -1,6 +1,6 @@
 # KeyPing móvil
 
-Estado: publicado el 2026-11-20 como `KeyPing-1.3.1.apk` en la release v1.3.1 de GitHub y en keyping.zula.dev (firmado con la clave de subida del autor; certificado SHA-256 `814e1a57…2994175`). Probado con tests, Playwright y en un Nothing Phone 3. No está en Google Play ni en otras tiendas.
+Estado: publicado el 2026-11-20 como `KeyPing-1.3.1.apk` (certificado SHA-256 `814e1a57…2994175`). Desde la 2.0.0 (2026-11-30) el APK se firma con una clave de subida nueva, certificado SHA-256 `d0ab38d4405fbd4e4cffea89a3ab3790322fc21f89f0a52495a5198405bffa0b`: la 2.0.0 no se instala encima de la 1.3.1 (hay que exportar la bóveda, desinstalar, instalar e importar). Probado con tests, Playwright y en un Nothing Phone 3. No está en Google Play ni en otras tiendas.
 
 ## 1. Enfoque y estructura
 
