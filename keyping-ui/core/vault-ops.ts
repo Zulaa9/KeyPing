@@ -36,7 +36,17 @@ import {
   validateSecretForKind
 } from './vault-model';
 import { limitImport } from './export-format';
-import { collectEnvLines, formatEnv, type EnvBlock } from './env-export';
+import { collectEnvLines, formatEnv, type EnvBlock, type EnvScope } from './env-export';
+import {
+  applyEnvImport,
+  mergeIntoService,
+  planEnvImport,
+  type EnvImportOptions,
+  type EnvImportPlan,
+  type EnvImportResult,
+  type MergeOptions,
+  type MergeResult
+} from './service-ops';
 
 /** Límites de adjuntos (decisión 2.0): 5 MB por archivo y 25 MB por bóveda, en bytes sin cifrar. */
 export const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
@@ -123,6 +133,8 @@ export class VaultOps {
       if (meta.pinned) entry.pinned = true;
       if (meta.templateId) entry.templateId = meta.templateId;
       if (meta.envName) entry.envName = meta.envName;
+      if (meta.projects?.length) entry.projects = meta.projects;
+      if (meta.environment) entry.environment = meta.environment;
       if (!entry.folder) delete entry.folder;
 
       const vault = await this.deps.load();
@@ -256,6 +268,12 @@ export class VaultOps {
       else if (typeof meta.envName === 'string') entry.envName = meta.envName;
       if (meta.templateId === null) delete entry.templateId;
       else if (typeof meta.templateId === 'string') entry.templateId = meta.templateId;
+      if (typeof meta.projects !== 'undefined') {
+        if (meta.projects.length) entry.projects = meta.projects;
+        else delete entry.projects;
+      }
+      if (meta.environment === null || meta.environment === '') delete entry.environment;
+      else if (typeof meta.environment === 'string') entry.environment = meta.environment;
       // El tipo se puede cambiar (p. ej. una contraseña que en realidad era una API key), siempre que
       // el secreto actual sea válido para el tipo nuevo.
       if (meta.kind && meta.kind !== entryKind(entry)) {
@@ -279,12 +297,13 @@ export class VaultOps {
       customFields: old.customFields?.map(f => ({ ...f })),
       attachments: old.attachments?.map(a => ({ ...a })),
       tags: old.tags ? [...old.tags] : undefined,
+      projects: old.projects ? [...old.projects] : undefined,
       id: this.deps.uuid(),
       updatedAt: this.now(),
       active: true,
       previousId: old.id
     };
-    for (const k of ['customFields', 'attachments', 'tags'] as const) if (next[k] === undefined) delete next[k];
+    for (const k of ['customFields', 'attachments', 'tags', 'projects'] as const) if (next[k] === undefined) delete next[k];
     vault.entries.push(next);
     return next;
   }
@@ -297,10 +316,48 @@ export class VaultOps {
     return field ? field.value : null;
   }
 
-  /** Bloque .env de una carpeta (y subcarpetas). Contiene secretos: quien lo pide debe protegerlo. */
-  async envBlock(folder: string, header?: string): Promise<EnvBlock> {
+  /**
+   * Bloque .env de una carpeta (y subcarpetas) o de un proyecto y entorno. Contiene secretos: quien lo
+   * pide debe protegerlo.
+   */
+  async envBlock(scope: EnvScope | string, header?: string): Promise<EnvBlock> {
     const vault = await this.deps.load();
-    return formatEnv(collectEnvLines(vault.entries, folder), header);
+    return formatEnv(collectEnvLines(vault.entries, scope), header);
+  }
+
+  // ---- Fichas de servicio (2.1) ----
+
+  /** Junta varias entradas en una ficha de servicio (ver `mergeIntoService`). */
+  async mergeEntries(ids: string[], opts: MergeOptions = {}): Promise<MergeResult> {
+    return this.deps.lock(async () => {
+      const vault = await this.deps.load();
+      const hash = await this.deps.hasher();
+      const res = mergeIntoService(vault, ids, opts, { uuid: () => this.deps.uuid(), now: () => this.now(), hash });
+      enforceHistoryLimit(vault, res.entry.id, await this.deps.historyLimit());
+      vault.schemaVersion = SCHEMA_VERSION;
+      await this.deps.save(vault);
+      return res;
+    });
+  }
+
+  /** Qué haría importar este .env (sin valores). */
+  async envImportPlan(text: string, opts: EnvImportOptions = {}): Promise<EnvImportPlan> {
+    return planEnvImport(await this.deps.load(), text, opts);
+  }
+
+  async envImport(text: string, opts: EnvImportOptions = {}): Promise<EnvImportResult> {
+    return this.deps.lock(async () => {
+      const vault = await this.deps.load();
+      const hash = await this.deps.hasher();
+      const res = applyEnvImport(vault, text, opts, { uuid: () => this.deps.uuid(), now: () => this.now(), hash });
+      if (res.added || res.updated) {
+        const limit = await this.deps.historyLimit();
+        for (const id of res.fichas) enforceHistoryLimit(vault, id, limit);
+        vault.schemaVersion = SCHEMA_VERSION;
+        await this.deps.save(vault);
+      }
+      return res;
+    });
   }
 
   // ---- Carpetas ----
@@ -487,7 +544,7 @@ export class VaultOps {
       if (!version) return null;
 
       const secret = typeof version.secret === 'string' ? version.secret : '';
-      if (!secret && entryKind(version) !== 'document') return null;
+      if (!secret && entryKind(version) !== 'document' && entryKind(version) !== 'service') return null;
 
       const latest = newestForChain(version, idx);
       const chain = chainFromNewest(latest, idx);

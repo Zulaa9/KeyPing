@@ -5,8 +5,11 @@ import type { EntryMetaInput } from './vault-model';
 export const PUBLIC_FIELDS = [
   'id', 'createdAt', 'updatedAt', 'length', 'classMask', 'label', 'loginUrl', 'passwordChangeUrl',
   'username', 'email', 'folder', 'twoFactorEnabled', 'iconName', 'iconSource', 'detectedService',
-  'kind', 'tags', 'expiresAt', 'pinned', 'templateId', 'envName', 'attachments'
+  'kind', 'tags', 'expiresAt', 'pinned', 'templateId', 'envName', 'attachments', 'projects', 'environment'
 ] as const;
+
+/** Datos de credencial de un campo que sí salen (nunca el valor de un campo oculto). */
+const FIELD_EXTRAS = ['role', 'env', 'environment', 'expiresAt', 'link', 'note'] as const;
 
 // Devuelve `any` a propósito: es lo que recibe la interfaz por el puente, sin tipos compartidos.
 export function toPublic(e: any, withHistoryFields = false): any {
@@ -21,9 +24,13 @@ export function toPublic(e: any, withHistoryFields = false): any {
 }
 
 export function publicFields(fields: any[]): Record<string, unknown>[] {
-  return fields.map(f => (f?.type === 'hidden'
-    ? { id: f.id, name: f.name, type: 'hidden', length: typeof f.value === 'string' ? f.value.length : 0 }
-    : { id: f.id, name: f.name, type: f.type, value: f.value }));
+  return fields.map(f => {
+    const out: Record<string, unknown> = f?.type === 'hidden'
+      ? { id: f.id, name: f.name, type: 'hidden', length: typeof f.value === 'string' ? f.value.length : 0 }
+      : { id: f.id, name: f.name, type: f.type, value: f.value };
+    for (const k of FIELD_EXTRAS) if (f?.[k] !== undefined) out[k] = f[k];
+    return out;
+  });
 }
 
 /** Copia solo los campos de metadatos admitidos (lo demás se ignora). */
@@ -46,7 +53,9 @@ export function metaFrom(args: any): EntryMetaInput {
     expiresAt: a.expiresAt,
     pinned: a.pinned,
     templateId: a.templateId,
-    envName: a.envName
+    envName: a.envName,
+    projects: a.projects,
+    environment: a.environment
   };
 }
 

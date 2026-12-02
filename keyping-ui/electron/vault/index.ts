@@ -64,6 +64,7 @@ const ops = new VaultOps({
 //  - hashes SHA-256 planos → HMAC-SHA256 con clave de vault y fuera el campo `password` duplicado (1.1);
 //  - esquema 2 (KeyPing 2.0): antes de la primera escritura se guarda una copia cifrada idéntica de la
 //    bóveda 1.x en keyping-vault.kp.bak-1. Las entradas no cambian: las carpetas de un nivel ya son rutas.
+//  - esquema 3 (KeyPing 2.1): igual, copia de la bóveda 2.0 en keyping-vault.kp.bak-2.
 export async function runStartupMigrations(): Promise<{ backedUp: boolean }> {
   return withVaultLock(async () => {
   if (!(await vaultFileExists())) return { backedUp: false };
@@ -73,7 +74,7 @@ export async function runStartupMigrations(): Promise<{ backedUp: boolean }> {
   if (!needsHash && !needsSchema) return { backedUp: false };
 
   let backedUp = false;
-  if (needsSchema) backedUp = await backupLegacyVault();
+  if (needsSchema) backedUp = await backupLegacyVault(vault.schemaVersion ?? 1);
 
   if (needsHash) {
     const hmacKey = await getHmacKey();

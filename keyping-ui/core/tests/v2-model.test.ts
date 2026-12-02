@@ -15,6 +15,7 @@ import { classifyImport, usesV2Features } from '../export-format';
 import { envQuote, formatEnv, collectEnvLines } from '../env-export';
 import type { VaultData } from '../types';
 import { withDesktopVault } from './helpers';
+import { SCHEMA_VERSION } from '../vault-model';
 
 test('folder paths: normalización y linaje', () => {
   assert.equal(normalizeFolderPath('  Empresa /  Tienda//Facturación '), 'Empresa/Tienda/Facturación');
@@ -233,7 +234,7 @@ test('migración 1.x → 2.0: copia cifrada idéntica antes de escribir, idempot
     assert.equal(r1.backedUp, true);
     assert.ok(readFileSync(file.legacyBackupPath()).equals(before), 'la copia es el archivo 1.x byte a byte');
     const after = await file.loadVault();
-    assert.equal(after.schemaVersion, 2);
+    assert.equal(after.schemaVersion, SCHEMA_VERSION);
     assert.equal(after.entries[0].folder, 'Trabajo/Cliente', 'un nombre antiguo con «/» pasa a subcarpeta sin cambiar el dato');
     const r2 = await vault.runStartupMigrations();
     assert.equal(r2.backedUp, false);

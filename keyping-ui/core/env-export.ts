@@ -1,26 +1,63 @@
-// «Copiar carpeta como .env» (núcleo compartido). Reúne, de las entradas activas de una carpeta y sus
-// subcarpetas, el secreto principal de las que tienen nombre de variable y los campos personalizados
-// cuyo nombre ya es una variable válida (MAYÚSCULAS_CON_GUIONES_BAJOS).
+// «Copiar .env» (núcleo compartido). Reúne, de las entradas activas de una carpeta (y subcarpetas) o de
+// un proyecto, el secreto principal de las que tienen nombre de variable y las credenciales con variable
+// (`env`) o cuyo nombre ya es una variable válida (MAYÚSCULAS_CON_GUIONES_BAJOS, criterio de la 2.0).
+// Con entorno, solo entra lo de ese entorno o lo que no tiene entorno (sirve para todos).
 import type { VaultEntry } from './types';
 import { isInFolder, normalizeFolderPath } from './folders';
 
 const UPPER_ENV_RE = /^[A-Z_][A-Z0-9_]{0,127}$/;
 
-export type EnvLine = { name: string; value: string; entryId: string; source: 'secret' | 'field' };
+export type EnvLine = { name: string; value: string; entryId: string; source: 'secret' | 'field'; fieldId?: string; environment?: string };
 
-export function collectEnvLines(entries: VaultEntry[], folderInput: string): EnvLine[] {
-  const folder = normalizeFolderPath(folderInput);
+/** Ámbito del .env: una carpeta, o un proyecto (y opcionalmente un entorno). */
+export type EnvScope = { folder?: string; project?: string; environment?: string };
+
+function sameText(a: string | undefined, b: string | undefined): boolean {
+  return (a || '').toLocaleLowerCase() === (b || '').toLocaleLowerCase();
+}
+
+export function normalizeEnvScope(scope: EnvScope | string | null | undefined): EnvScope {
+  if (typeof scope === 'string') return { folder: normalizeFolderPath(scope) };
+  const s = scope && typeof scope === 'object' ? scope : {};
+  const out: EnvScope = {};
+  if (typeof s.project === 'string' && s.project.trim()) out.project = s.project.trim().slice(0, 48);
+  else out.folder = normalizeFolderPath(typeof s.folder === 'string' ? s.folder : '');
+  if (typeof s.environment === 'string' && s.environment.trim()) out.environment = s.environment.trim().slice(0, 32).toLocaleLowerCase();
+  return out;
+}
+
+function inScope(e: VaultEntry, scope: EnvScope): boolean {
+  if (e.active === false) return false;
+  if (scope.project) return (e.projects || []).some(p => sameText(p, scope.project));
+  return isInFolder(normalizeFolderPath(e.folder), scope.folder || '');
+}
+
+function envMatches(itemEnv: string | undefined, wanted: string | undefined): boolean {
+  return !wanted || !itemEnv || sameText(itemEnv, wanted);
+}
+
+export function collectEnvLines(entries: VaultEntry[], scopeInput: EnvScope | string): EnvLine[] {
+  const scope = normalizeEnvScope(scopeInput);
   const lines: EnvLine[] = [];
   const sorted = entries
-    .filter(e => e.active !== false && isInFolder(normalizeFolderPath(e.folder), folder))
+    .filter(e => inScope(e, scope))
     .sort((a, b) => (a.folder || '').localeCompare(b.folder || '') || (a.label || '').localeCompare(b.label || ''));
   for (const e of sorted) {
-    if (e.envName && e.secret) lines.push({ name: e.envName, value: e.secret, entryId: e.id, source: 'secret' });
-    for (const f of e.customFields || []) {
-      if (f.value && UPPER_ENV_RE.test(f.name) && f.type !== 'url') {
-        lines.push({ name: f.name, value: f.value, entryId: e.id, source: 'field' });
-      }
+    if (e.envName && e.secret && envMatches(e.environment, scope.environment)) {
+      lines.push({ name: e.envName, value: e.secret, entryId: e.id, source: 'secret', environment: e.environment });
     }
+    for (const f of e.customFields || []) {
+      if (!f.value || f.type === 'url') continue;
+      const name = f.env || (UPPER_ENV_RE.test(f.name) ? f.name : '');
+      if (!name) continue;
+      const environment = f.environment || e.environment;
+      if (!envMatches(environment, scope.environment)) continue;
+      lines.push({ name, value: f.value, entryId: e.id, source: 'field', fieldId: f.id, environment });
+    }
+  }
+  // Con un entorno elegido, lo propio de ese entorno gana a lo genérico si comparten variable.
+  if (scope.environment) {
+    lines.sort((a, b) => Number(!a.environment) - Number(!b.environment));
   }
   return lines;
 }

@@ -1,17 +1,40 @@
 // Tipos de dominio del vault de KeyPing (núcleo compartido escritorio/móvil).
 
-/** Tipo de elemento (2.0). Sin `kind` = contraseña (bóvedas 1.x). */
-export type EntryKind = 'password' | 'apiKey' | 'note' | 'document';
+/**
+ * Tipo de elemento (2.0). Sin `kind` = contraseña (bóvedas 1.x). `service` (2.1) es una ficha de
+ * servicio: acceso opcional (contraseña en `secret`, usuario, correo) y varias credenciales en
+ * `customFields`.
+ */
+export type EntryKind = 'password' | 'apiKey' | 'note' | 'document' | 'service';
 
 /** Campo personalizado: texto visible, enlace que se abre o valor oculto que se copia como un secreto. */
 export type CustomFieldType = 'text' | 'url' | 'hidden';
-export type CustomField = { id: string; name: string; type: CustomFieldType; value: string };
+/** Qué es una credencial (solo para mostrarla y buscarla; no cambia cómo se guarda). */
+export type CredentialRole = 'apiKey' | 'token' | 'secret' | 'password' | 'id' | 'other';
+/**
+ * Campo personalizado / credencial. Los datos opcionales de credencial (2.1) sirven en cualquier tipo de
+ * elemento: variable .env, entorno («producción», «pruebas»…), caducidad, enlace a la consola y nota.
+ */
+export type CustomField = {
+  id: string;
+  name: string;
+  type: CustomFieldType;
+  value: string;
+  role?: CredentialRole;
+  /** Nombre de variable de entorno para el .env. */
+  env?: string;
+  environment?: string;
+  expiresAt?: number;
+  /** Consola donde se crea o se rota. */
+  link?: string;
+  note?: string;
+};
 
 /** Metadatos de un adjunto. El contenido cifrado va en `VaultData.attachments[id]`. */
 export type AttachmentMeta = { id: string; name: string; mime: string; size: number; addedAt: number; sha256: string };
 
 /** Plantilla de elemento: tipo y campos personalizados que se crean ya puestos. */
-export type TemplateField = { name: string; type: CustomFieldType };
+export type TemplateField = { name: string; type: CustomFieldType; role?: CredentialRole; env?: string };
 export type EntryTemplate = { id: string; name: string; kind: EntryKind; icon?: string; fields: TemplateField[]; builtIn?: boolean };
 
 export type VaultEntry = {
@@ -46,6 +69,11 @@ export type VaultEntry = {
   templateId?: string;
   /** Nombre de variable de entorno del secreto principal (para «Copiar como .env»). */
   envName?: string;
+  // ---- 2.1 ----
+  /** Proyectos a los que sirve («Nemulo», «Asistente»…). Una ficha puede servir a varios. */
+  projects?: string[];
+  /** Entorno del secreto principal (API key con variable .env). */
+  environment?: string;
 };
 
 export type VaultData = {

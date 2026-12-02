@@ -157,25 +157,28 @@ export async function recoverPendingVault(key: Buffer): Promise<'none' | 'promot
 /** Copia de seguridad cifrada de la bóveda 1.x, hecha antes de su primera escritura con la 2.0. */
 export const LEGACY_BACKUP_FILE = `${VAULT_FILE}.bak-1`;
 
-export function legacyBackupPath(): string {
-  return dataFile(LEGACY_BACKUP_FILE);
+/** `keyping-vault.kp.bak-N`: copia de la bóveda con esquema N antes de pasarla a un esquema nuevo. */
+export function legacyBackupPath(fromSchema = 1): string {
+  return dataFile(fromSchema <= 1 ? LEGACY_BACKUP_FILE : `${VAULT_FILE}.bak-${Math.floor(fromSchema)}`);
 }
 
 /**
- * Copia byte a byte el archivo cifrado actual a `keyping-vault.kp.bak-1` si aún no existe.
- * Sigue cifrada con la misma clave: se abre con la contraseña maestra vigente al hacer la copia.
+ * Copia byte a byte el archivo cifrado actual a `keyping-vault.kp.bak-N` (N = esquema actual: 1 en
+ * bóvedas 1.x, 2 en bóvedas 2.0) si aún no existe. Sigue cifrada con la misma clave: se abre con la
+ * contraseña maestra vigente al hacer la copia.
  */
-export async function backupLegacyVault(): Promise<boolean> {
-  if (await fileExists(legacyBackupPath())) return false;
+export async function backupLegacyVault(fromSchema = 1): Promise<boolean> {
+  const target = legacyBackupPath(fromSchema);
+  if (await fileExists(target)) return false;
   let buf: Buffer;
   try {
     buf = await fs.readFile(vaultPath());
   } catch {
     return false;
   }
-  await atomicWriteFile(legacyBackupPath(), buf);
+  await atomicWriteFile(target, buf);
   // Comprobación: la copia es idéntica al original.
-  const copy = await fs.readFile(legacyBackupPath());
+  const copy = await fs.readFile(target);
   if (!copy.equals(buf)) throw new Error('backup-mismatch');
   return true;
 }

@@ -1,7 +1,7 @@
 // Modelo de la bóveda (núcleo compartido): validación, historial encadenado, mapeo de
 // importaciones y datos de exportación. Sin E/S ni criptografía de plataforma: el hash de cada
 // entrada y los identificadores se inyectan.
-import type { AttachmentMeta, CustomField, CustomFieldType, EntryKind, EntryTemplate, TemplateField, VaultData, VaultEntry } from './types';
+import type { AttachmentMeta, CredentialRole, CustomField, CustomFieldType, EntryKind, EntryTemplate, TemplateField, VaultData, VaultEntry } from './types';
 import { normalizeStoredUrl, tryNormalizeStoredUrl } from './url-utils';
 import { normalizePattern } from './similarity';
 import { MAX_FOLDER_PATH_LENGTH, normalizeFolderPath, sanitizeFolderList } from './folders';
@@ -11,7 +11,8 @@ export const MAX_SECRET_LENGTH = 4096;
 export const MAX_TEXT_LENGTH = 512;
 export const MAX_FOLDER_LENGTH = MAX_FOLDER_PATH_LENGTH;
 export const DEFAULT_MAX_HISTORY = 20;
-export const SCHEMA_VERSION = 2;
+/** 3 desde KeyPing 2.1 (fichas de servicio, proyectos y datos de credencial). */
+export const SCHEMA_VERSION = 3;
 /** Notas seguras: claves de recuperación, códigos de respaldo, frases semilla... */
 export const MAX_NOTE_LENGTH = 65_536;
 export const MAX_FIELD_VALUE_LENGTH = 16_384; // cabe una clave SSH privada
@@ -20,7 +21,12 @@ export const MAX_CUSTOM_FIELDS = 50;
 export const MAX_TAGS = 20;
 export const MAX_TAG_LENGTH = 48;
 export const MAX_TEMPLATES = 200;
-export const ENTRY_KINDS: readonly EntryKind[] = ['password', 'apiKey', 'note', 'document'];
+export const ENTRY_KINDS: readonly EntryKind[] = ['password', 'apiKey', 'note', 'document', 'service'];
+export const CREDENTIAL_ROLES: readonly CredentialRole[] = ['apiKey', 'token', 'secret', 'password', 'id', 'other'];
+export const MAX_PROJECTS = 20;
+export const MAX_PROJECT_LENGTH = 48;
+export const MAX_ENVIRONMENT_LENGTH = 32;
+export const MAX_FIELD_NOTE_LENGTH = 1024;
 
 export type ImportEntry = Partial<VaultEntry> & { password?: string; secret?: string };
 
@@ -43,6 +49,9 @@ export type EntryMetaInput = {
   pinned?: boolean;
   templateId?: string | null;
   envName?: string | null;
+  // 2.1
+  projects?: string[];
+  environment?: string | null;
 };
 
 export type SecretHasher = (secret: string) => string;
@@ -92,9 +101,15 @@ export function entryKind(e: { kind?: unknown } | null | undefined): EntryKind {
   return typeof k === 'string' && (ENTRY_KINDS as readonly string[]).includes(k) ? (k as EntryKind) : 'password';
 }
 
-/** Los análisis de salud, reutilización y similitud solo tienen sentido con contraseñas. */
-export function isPasswordEntry(e: { kind?: unknown }): boolean {
-  return entryKind(e) === 'password';
+/**
+ * Los análisis de salud, reutilización y similitud solo tienen sentido con contraseñas: las de tipo
+ * contraseña y la contraseña de acceso de una ficha de servicio (si la tiene).
+ */
+export function isPasswordEntry(e: { kind?: unknown; secret?: unknown; length?: unknown }): boolean {
+  const k = entryKind(e);
+  if (k === 'password') return true;
+  if (k !== 'service') return false;
+  return typeof e.secret === 'string' ? e.secret.length > 0 : typeof e.length === 'number' && e.length > 0;
 }
 
 /**
@@ -104,6 +119,12 @@ export function isPasswordEntry(e: { kind?: unknown }): boolean {
 export function validateSecretForKind(value: unknown, kind: EntryKind): string {
   if (kind === 'password' || kind === 'apiKey') return validateSecret(value);
   if (value === undefined || value === null) value = '';
+  if (kind === 'service') {
+    // La contraseña de acceso de una ficha es opcional (hay servicios que solo tienen claves).
+    if (typeof value !== 'string') throw new Error('invalid-password');
+    if (value.length > MAX_SECRET_LENGTH) throw new Error('password-too-long');
+    return value;
+  }
   if (typeof value !== 'string') throw new Error('invalid-password');
   if (kind === 'note' && !value) throw new Error('invalid-password');
   if (value.length > MAX_NOTE_LENGTH) throw new Error('password-too-long');
@@ -140,9 +161,62 @@ export function sanitizeCustomFields(value: unknown, uuid: IdFactory, strictUrls
     let id = typeof (raw as any).id === 'string' && (raw as any).id && (raw as any).id.length <= 128 ? (raw as any).id : uuid();
     if (ids.has(id)) id = uuid();
     ids.add(id);
-    out.push({ id, name, type, value: v });
+    const field: CustomField = { id, name, type, value: v };
+    Object.assign(field, credentialExtras(raw, strictUrls));
+    out.push(field);
   }
   return out;
+}
+
+export function sanitizeRole(value: unknown): CredentialRole | undefined {
+  return typeof value === 'string' && (CREDENTIAL_ROLES as readonly string[]).includes(value) ? (value as CredentialRole) : undefined;
+}
+
+/** Entorno: texto corto en minúsculas («producción», «pruebas»…); '' si no hay. */
+export function sanitizeEnvironment(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\s+/g, ' ').trim().slice(0, MAX_ENVIRONMENT_LENGTH).toLocaleLowerCase();
+}
+
+/**
+ * Datos opcionales de credencial de un campo (2.1). Solo se incluyen las claves con valor, para que los
+ * campos 2.0 queden idénticos. Una variable .env no válida se descarta (no se lanza: llega de importaciones).
+ */
+function credentialExtras(raw: any, strictUrls: boolean): Partial<CustomField> {
+  const out: Partial<CustomField> = {};
+  const role = sanitizeRole(raw.role);
+  if (role) out.role = role;
+  if (typeof raw.env === 'string') {
+    const env = raw.env.trim();
+    if (env && ENV_NAME_RE.test(env)) out.env = env;
+    else if (env && strictUrls) throw new Error('invalid-env-name');
+  }
+  const environment = sanitizeEnvironment(raw.environment);
+  if (environment) out.environment = environment;
+  const exp = sanitizeExpiry(raw.expiresAt);
+  if (exp) out.expiresAt = exp;
+  if (typeof raw.link === 'string' && raw.link.trim()) {
+    const link = strictUrls ? normalizeStoredUrl(raw.link) : tryNormalizeStoredUrl(raw.link);
+    if (link) out.link = link;
+  }
+  const note = optText(raw.note, MAX_FIELD_NOTE_LENGTH)?.trim();
+  if (note) out.note = note;
+  return out;
+}
+
+/** Proyectos: como las etiquetas (sin repetir sin distinguir mayúsculas), máx. 20 de 48 caracteres. */
+export function sanitizeProjects(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Map<string, string>();
+  for (const raw of value) {
+    if (typeof raw !== 'string') continue;
+    const t = raw.replace(/\s+/g, ' ').replace(/\//g, '-').trim().slice(0, MAX_PROJECT_LENGTH);
+    if (!t) continue;
+    const key = t.toLocaleLowerCase();
+    if (!seen.has(key)) seen.set(key, t);
+    if (seen.size >= MAX_PROJECTS) break;
+  }
+  return [...seen.values()];
 }
 
 export function sanitizeTags(value: unknown): string[] {
@@ -216,7 +290,13 @@ export function sanitizeTemplates(value: unknown, uuid: IdFactory): EntryTemplat
     const fields: TemplateField[] = (Array.isArray(raw.fields) ? raw.fields : [])
       .filter((f: any) => f && typeof f === 'object' && typeof f.name === 'string' && f.name.trim())
       .slice(0, MAX_CUSTOM_FIELDS)
-      .map((f: any) => ({ name: f.name.trim().slice(0, MAX_FIELD_NAME_LENGTH), type: sanitizeFieldType(f.type) }));
+      .map((f: any) => {
+        const tf: TemplateField = { name: f.name.trim().slice(0, MAX_FIELD_NAME_LENGTH), type: sanitizeFieldType(f.type) };
+        const role = sanitizeRole(f.role);
+        if (role) tf.role = role;
+        if (typeof f.env === 'string' && ENV_NAME_RE.test(f.env.trim())) tf.env = f.env.trim();
+        return tf;
+      });
     out.push({ id, name, kind: sanitizeKind(raw.kind) ?? 'password', icon: optText(raw.icon, 64), fields });
   }
   return out;
@@ -243,7 +323,9 @@ export function sanitizeMeta(input: EntryMetaInput | undefined | null): EntryMet
     expiresAt: src.expiresAt === null ? null : (src.expiresAt === undefined ? undefined : (sanitizeExpiry(src.expiresAt) ?? null)),
     pinned: typeof src.pinned === 'boolean' ? src.pinned : undefined,
     templateId: src.templateId === null ? null : optText(src.templateId, 128),
-    envName: src.envName === null ? null : sanitizeEnvName(src.envName)
+    envName: src.envName === null ? null : sanitizeEnvName(src.envName),
+    projects: Array.isArray(src.projects) ? sanitizeProjects(src.projects) : undefined,
+    environment: src.environment === null ? null : (src.environment === undefined ? undefined : sanitizeEnvironment(src.environment))
   };
 }
 
@@ -543,5 +625,12 @@ function extrasFromRaw(raw: any, kind: EntryKind, uuid: IdFactory, attachmentIdM
   const tpl = optText(raw.templateId, 128);
   if (tpl) out.templateId = tpl;
   if (typeof raw.envName === 'string' && ENV_NAME_RE.test(raw.envName.trim())) out.envName = raw.envName.trim();
+  const projects = sanitizeProjects(raw.projects);
+  if (projects.length) out.projects = projects;
+  const environment = sanitizeEnvironment(raw.environment);
+  if (environment) out.environment = environment;
   return out;
 }
+
+
+export { effectiveExpiry } from './expiry';
