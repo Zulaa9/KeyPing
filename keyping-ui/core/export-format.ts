@@ -46,7 +46,7 @@ export type ImportClassification =
   | { kind: 'native'; vault: string }
   | { kind: 'plain'; raw: string };
 
-const V2_ENTRY_KEYS: (keyof VaultEntry)[] = ['kind', 'customFields', 'attachments', 'tags', 'expiresAt', 'pinned', 'templateId', 'envName'];
+const V2_ENTRY_KEYS: (keyof VaultEntry)[] = ['kind', 'customFields', 'attachments', 'tags', 'expiresAt', 'pinned', 'templateId', 'envName', 'projects', 'environment'];
 
 /** ¿Usa la bóveda algo que una versión 1.x perdería al importarla? */
 export function usesV2Features(data: Pick<VaultData, 'entries' | 'templates' | 'attachments' | 'folders'>): boolean {

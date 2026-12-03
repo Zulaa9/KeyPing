@@ -4,10 +4,16 @@ import { Injectable, computed, signal } from '@angular/core';
 import { platform } from './platform/mobile-bridge';
 import { checkEntryUrl } from '../../../core/url-utils';
 import { allFolders } from '../../../core/folders';
+import { effectiveExpiry } from '../../../core/expiry';
 
-export type EntryKind = 'password' | 'apiKey' | 'note' | 'document';
+export type EntryKind = 'password' | 'apiKey' | 'note' | 'document' | 'service';
+export type CredentialRole = 'apiKey' | 'token' | 'secret' | 'password' | 'id' | 'other';
 /** Campo personalizado tal como llega: los ocultos sin valor (solo su longitud). */
-export type PublicField = { id: string; name: string; type: 'text' | 'url' | 'hidden'; value?: string; length?: number };
+export type PublicField = {
+  id: string; name: string; type: 'text' | 'url' | 'hidden'; value?: string; length?: number;
+  /** Datos de credencial (2.1): papel, variable .env, entorno, caducidad, enlace y nota. Nunca el valor oculto. */
+  role?: CredentialRole; env?: string; environment?: string; expiresAt?: number; link?: string; note?: string;
+};
 export type AttachmentMeta = { id: string; name: string; mime: string; size: number; sha256?: string; addedAt: number };
 
 export type Entry = {
@@ -32,6 +38,8 @@ export type Entry = {
   expiresAt?: number;
   pinned?: boolean;
   envName?: string;
+  projects?: string[];
+  environment?: string;
 };
 
 export type EntryMeta = {
@@ -52,10 +60,21 @@ export function kindOf(e: Entry | undefined): EntryKind {
 
 /** Días hasta la caducidad (negativo si ya caducó) o null. Aviso a 30 días, como en el escritorio. */
 export function daysLeft(e: Entry, now = Date.now()): number | null {
-  if (!e.expiresAt) return null;
+  return daysUntil(effectiveExpiry(e), now);
+}
+
+/** Días hasta una fecha (negativo si ya pasó) o null. */
+export function daysUntil(at: number | undefined, now = Date.now()): number | null {
+  if (!at) return null;
   const d = new Date(now);
   const start = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  return Math.round((e.expiresAt - start) / 86_400_000);
+  return Math.round((at - start) / 86_400_000);
+}
+
+/** Ficha de servicio o contraseña con contraseña propia: lo que analiza Salud. */
+export function hasPassword(e: Entry): boolean {
+  const k = kindOf(e);
+  return k === 'password' || (k === 'service' && e.length > 0);
 }
 
 export function expiryState(e: Entry, now = Date.now()): 'expired' | 'expiring' | null {
@@ -110,7 +129,7 @@ export class VaultStore {
   /** Todas las rutas de carpeta, con sus niveles intermedios («A», «A/B»...). */
   readonly folders = computed(() => allFolders({ entries: this.entries(), folders: this.explicitFolders() }));
   /** Solo contraseñas: lo que analiza la pestaña Salud. */
-  readonly passwords = computed(() => this.entries().filter(e => kindOf(e) === 'password'));
+  readonly passwords = computed(() => this.entries().filter(hasPassword));
 
   private idleTimer?: ReturnType<typeof setTimeout>;
   private readonly lockListeners = new Set<() => void>();
@@ -215,7 +234,7 @@ function metaPatch(m: EntryMeta): Record<string, unknown> {
   if (kind !== 'note') {
     Object.assign(out, { username: m.username, email: m.email, loginUrl: m.loginUrl, passwordChangeUrl: m.passwordChangeUrl });
   }
-  if (kind === 'password') out['twoFactorEnabled'] = m.twoFactorEnabled;
+  if (kind === 'password' || kind === 'service') out['twoFactorEnabled'] = m.twoFactorEnabled;
   if (kind === 'apiKey') out['envName'] = m.envName ? m.envName : null;
   return out;
 }

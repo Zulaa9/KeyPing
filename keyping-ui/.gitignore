@@ -61,3 +61,4 @@ Thumbs.db
 
 # Capturas de las pruebas móviles
 /e2e/mobile/output
+/e2e/desktop/output

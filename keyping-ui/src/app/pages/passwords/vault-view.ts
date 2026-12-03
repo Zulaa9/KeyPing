@@ -1,6 +1,7 @@
 // Lógica pura de la vista de la bóveda (árbol de carpetas, filtros, orden, búsqueda y caducidad).
 // Sin Angular, para probarla aparte y mantener el componente centrado en la interfaz.
 import type { EntryKind, PasswordMeta } from '../../core/electron.service';
+import { effectiveExpiry } from '../../../../core/expiry';
 import { folderLineage, isInFolder, normalizeFolderPath } from '../../../../core/folders';
 
 export type VaultView =
@@ -10,12 +11,15 @@ export type VaultView =
   | { type: 'expiring' }
   | { type: 'unfiled' }
   | { type: 'folder'; path: string }
-  | { type: 'tag'; tag: string };
+  | { type: 'tag'; tag: string }
+  | { type: 'project'; project: string; environment?: string };
 
 export type SortMode = 'name' | 'updated' | 'created' | 'expires';
 export type KindFilter = 'all' | EntryKind;
 
 export type TreeNode = { path: string; name: string; depth: number; count: number; hasChildren: boolean };
+/** 2.1: proyecto con sus entornos (de las credenciales de sus fichas) y cuántas fichas tiene. */
+export type ProjectNode = { name: string; count: number; environments: { name: string; count: number }[] };
 
 export const EXPIRING_DAYS = 30;
 const DAY = 86_400_000;
@@ -26,10 +30,22 @@ export function kindOf(e: PasswordMeta): EntryKind {
 
 /** Días hasta la caducidad (negativo si ya caducó) o null si no tiene. Cuenta días de calendario. */
 export function daysLeft(e: PasswordMeta, now = Date.now()): number | null {
-  if (!e.expiresAt) return null;
+  return daysUntil(effectiveExpiry(e), now);
+}
+
+/** Días hasta una fecha de caducidad (negativo si ya pasó) o null si no hay. */
+export function daysUntil(expiresAt: number | undefined, now = Date.now()): number | null {
+  if (!expiresAt) return null;
   const today = new Date(now);
   const start = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
-  return Math.round((e.expiresAt - start) / DAY);
+  return Math.round((expiresAt - start) / DAY);
+}
+
+export function stateFor(days: number | null): 'expired' | 'expiring' | null {
+  if (days === null) return null;
+  if (days < 0) return 'expired';
+  if (days <= EXPIRING_DAYS) return 'expiring';
+  return null;
 }
 
 export function expiryState(e: PasswordMeta, now = Date.now()): 'expired' | 'expiring' | null {
@@ -94,7 +110,78 @@ export function inView(e: PasswordMeta, view: VaultView, opts: { includeSubfolde
       const f = normalizeFolderPath(e.folder);
       return opts.includeSubfolders ? isInFolder(f, view.path) && !!f : f === view.path;
     }
+    case 'project': {
+      if (!hasProject(e, view.project)) return false;
+      return !view.environment || entryEnvironments(e).some(x => sameCI(x, view.environment!));
+    }
   }
+}
+
+function sameCI(a: string, b: string): boolean {
+  return a.toLocaleLowerCase() === b.toLocaleLowerCase();
+}
+
+export function hasProject(e: PasswordMeta, project: string): boolean {
+  return (e.projects || []).some(p => sameCI(p, project));
+}
+
+/** Entornos con algo en la entrada (secreto principal o credenciales). */
+export function entryEnvironments(e: PasswordMeta): string[] {
+  const out = new Set<string>();
+  if (e.environment) out.add(e.environment.toLocaleLowerCase());
+  for (const f of e.customFields || []) if (f.environment) out.add(f.environment.toLocaleLowerCase());
+  return [...out];
+}
+
+/** Proyectos de la bóveda con sus entornos, en orden alfabético. */
+export function buildProjects(entries: PasswordMeta[]): ProjectNode[] {
+  const map = new Map<string, { name: string; count: number; envs: Map<string, number> }>();
+  for (const e of entries) {
+    for (const p of e.projects || []) {
+      const key = p.toLocaleLowerCase();
+      let node = map.get(key);
+      if (!node) map.set(key, (node = { name: p, count: 0, envs: new Map() }));
+      node.count++;
+      for (const env of entryEnvironments(e)) node.envs.set(env, (node.envs.get(env) || 0) + 1);
+    }
+  }
+  return [...map.values()]
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+    .map(n => ({
+      name: n.name,
+      count: n.count,
+      environments: [...n.envs.entries()].sort((a, b) => envOrder(a[0]) - envOrder(b[0]) || a[0].localeCompare(b[0])).map(([name, count]) => ({ name, count }))
+    }));
+}
+
+function envOrder(env: string): number {
+  const i = ['producción', 'produccion', 'production', 'prod', 'pruebas', 'staging', 'test', 'desarrollo', 'development', 'dev'].indexOf(env);
+  return i < 0 ? 99 : i;
+}
+
+/** Credenciales (campos con valor u ocultos) de una entrada, para la ficha y la búsqueda. */
+export type CredentialHit = { entry: PasswordMeta; fieldId: string; name: string; env?: string; environment?: string; role?: string; hidden: boolean };
+
+/**
+ * Búsqueda por credencial (2.1): «meta token» encuentra el campo «Token permanente» de la ficha «Meta».
+ * Cada palabra debe aparecer en el nombre de la ficha, de la credencial, su variable, entorno, rol o nota.
+ */
+export function searchCredentials(entries: PasswordMeta[], term: string, max = 30): CredentialHit[] {
+  const words = normalizeSearch(term).split(' ').filter(Boolean);
+  if (!words.length) return [];
+  const out: CredentialHit[] = [];
+  for (const e of entries) {
+    for (const f of e.customFields || []) {
+      if (f.type === 'url') continue;
+      const own = normalizeSearch([f.name, f.env, f.environment, f.role, f.note].filter(Boolean).join(' '));
+      const hay = `${normalizeSearch(e.label || '')} ${own} ${normalizeSearch((e.projects || []).join(' '))}`;
+      // Al menos una palabra tiene que estar en la propia credencial (si no, saldrían todas las de la ficha).
+      if (!words.every(w => hay.includes(w)) || !words.some(w => own.includes(w))) continue;
+      out.push({ entry: e, fieldId: f.id, name: f.name, env: f.env, environment: f.environment, role: f.role, hidden: f.type === 'hidden' });
+      if (out.length >= max) return out;
+    }
+  }
+  return out;
 }
 
 export function compareEntries(a: PasswordMeta, b: PasswordMeta, sort: SortMode, view: VaultView, recentIds: string[]): number {
@@ -102,8 +189,8 @@ export function compareEntries(a: PasswordMeta, b: PasswordMeta, sort: SortMode,
   if (view.type === 'recent') return recentIds.indexOf(a.id) - recentIds.indexOf(b.id);
   if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
   if (view.type === 'expiring' || sort === 'expires') {
-    const ea = a.expiresAt ?? Number.MAX_SAFE_INTEGER;
-    const eb = b.expiresAt ?? Number.MAX_SAFE_INTEGER;
+    const ea = effectiveExpiry(a) ?? Number.MAX_SAFE_INTEGER;
+    const eb = effectiveExpiry(b) ?? Number.MAX_SAFE_INTEGER;
     if (ea !== eb) return ea - eb;
   }
   if (sort === 'updated') return (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt);

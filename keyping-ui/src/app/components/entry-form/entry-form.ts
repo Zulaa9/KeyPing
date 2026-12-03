@@ -5,11 +5,14 @@ import { ComboboxComponent, ComboOption } from '../combobox/combobox';
 import { TagInputComponent } from '../tag-input/tag-input';
 import { TranslatePipe } from '../../core/translate.pipe';
 import { I18nService } from '../../core/i18n.service';
-import { CheckResult, CustomFieldType, ElectronService, EntryKind } from '../../core/electron.service';
+import { CheckResult, CredentialRole, CustomFieldType, ElectronService, EntryKind } from '../../core/electron.service';
 import { generatePassword } from '../../core/password-generator';
 import { EntryFormModel, FormField, suggestEnvName, validateEntryForm } from './entry-form.model';
 
-export const KINDS: EntryKind[] = ['password', 'apiKey', 'note', 'document'];
+export const KINDS: EntryKind[] = ['service', 'password', 'apiKey', 'note', 'document'];
+export const ROLES: CredentialRole[] = ['apiKey', 'token', 'secret', 'password', 'id', 'other'];
+/** Entornos que se proponen siempre (se puede escribir cualquier otro). */
+export const DEFAULT_ENVIRONMENTS = ['producción', 'pruebas', 'desarrollo'];
 
 export function folderOptions(paths: string[]): ComboOption[] {
   return paths.map(p => ({ value: p, label: p.split('/').join(' › ') }));
@@ -36,10 +39,18 @@ export class EntryFormComponent {
   @Input() usernames: string[] = [];
   @Input() emails: string[] = [];
   @Input() fieldNames: string[] = [];
+  /** 2.1: proyectos y entornos ya usados en la bóveda (sugerencias). */
+  @Input() projectSuggestions: string[] = [];
+  @Input() set environments(v: string[]) {
+    const all = [...DEFAULT_ENVIRONMENTS, ...(v || [])];
+    this.environmentOpts = [...new Set(all.map(e => e.toLocaleLowerCase()))].map(e => ({ value: e, label: e }));
+  }
   /** Permite cambiar el tipo (en edición solo si el secreto actual lo admite: lo valida el núcleo). */
   @Input() allowKindChange = true;
 
   readonly kinds = KINDS;
+  readonly roles = ROLES;
+  environmentOpts: ComboOption[] = DEFAULT_ENVIRONMENTS.map(e => ({ value: e, label: e }));
   folderOpts: ComboOption[] = [];
   showSecret = false;
   shownFields = new Set<number>();
@@ -57,7 +68,8 @@ export class EntryFormComponent {
   get isKey(): boolean { return this.model.kind === 'apiKey'; }
   get isNote(): boolean { return this.model.kind === 'note'; }
   get isDoc(): boolean { return this.model.kind === 'document'; }
-  get hasAccessFields(): boolean { return this.isPwd || this.isKey; }
+  get isSvc(): boolean { return this.model.kind === 'service'; }
+  get hasAccessFields(): boolean { return this.isPwd || this.isKey || this.isSvc; }
 
   get noFolderLabel(): string { return this.t('passwords.defaultFolder'); }
 
@@ -103,9 +115,37 @@ export class EntryFormComponent {
 
   // ---- Campos personalizados ----
 
-  addField(type: CustomFieldType = 'text'): void {
+  addField(type: CustomFieldType = 'text', role: CredentialRole | '' = ''): void {
     if (this.model.customFields.length >= 50) return;
-    this.model.customFields = [...this.model.customFields, { name: '', type, value: '' }];
+    const environment = this.isSvc && this.lastEnvironment() ? this.lastEnvironment() : '';
+    this.model.customFields = [...this.model.customFields, { name: '', type, value: '', role, environment, open: this.isSvc && type !== 'url' }];
+  }
+
+  /** En una ficha, una credencial nueva hereda el entorno de la anterior (se suelen meter por entornos). */
+  private lastEnvironment(): string {
+    const list = this.model.customFields;
+    for (let i = list.length - 1; i >= 0; i--) if (list[i].environment) return list[i].environment!;
+    return '';
+  }
+
+  toggleFieldOpen(i: number): void {
+    const f = this.model.customFields[i];
+    if (!f) return;
+    f.open = !f.open;
+    if (f.open && (this.isSvc || this.isKey)) this.suggestFieldEnv(i);
+  }
+
+  /** Sugiere la variable .env de una credencial a partir del nombre de la ficha y del campo. */
+  suggestFieldEnv(i: number): void {
+    const f = this.model.customFields[i];
+    if (!f || f.env || !f.name.trim() || f.type === 'url') return;
+    const base = `${this.model.label} ${f.name}`.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    if (base) f.env = /^[0-9]/.test(base) ? `_${base}` : base;
+  }
+
+  fieldHasExtras(f: { env?: string; environment?: string; expires?: string; link?: string; note?: string; role?: string }): boolean {
+    return !!(f.env || f.environment || f.expires || f.link || f.note || f.role);
   }
 
   removeField(i: number): void {
@@ -134,6 +174,8 @@ export class EntryFormComponent {
   validate(): string | null {
     const res = validateEntryForm(this.model, this.mode);
     this.errors = res?.field ? { [res.field]: true } : {};
+    const m = res?.field ? /^field-(\d+)$/.exec(res.field) : null;
+    if (m && this.model.customFields[+m[1]]) this.model.customFields[+m[1]].open = true;
     return res?.error ?? null;
   }
 }

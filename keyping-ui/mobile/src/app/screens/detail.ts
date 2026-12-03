@@ -1,7 +1,7 @@
 // Detalle de una entrada y flujo de urgencia: «Cambiar contraseña» → generar → guardar, copiar y abrir la web.
 import { ChangeDetectionStrategy, Component, OnDestroy, computed, effect, inject, input, signal, untracked } from '@angular/core';
 import { I18n } from '../i18n';
-import { AttachmentMeta, Entry, PublicField, VaultStore, daysLeft, displayName, expiryState, folderLabel, hostOf, kindOf } from '../vault';
+import { AttachmentMeta, Entry, PublicField, VaultStore, daysLeft, daysUntil, displayName, expiryState, folderLabel, hostOf, kindOf } from '../vault';
 import { Confirm, Icon, Nav, Toast, avatarOf } from '../ui';
 import { PasswordField } from './password-field';
 
@@ -80,14 +80,21 @@ const REVEAL_MS = 30_000;
             <kp-icon name="external"/>
           </button>
         } @else if (f.type === 'hidden') {
-          <section class="card">
-            <div class="card-label">{{ f.name }}</div>
+          <section class="card" [class.cred-expired]="fieldDays(f) !== null && fieldDays(f)! < 0">
+            <div class="card-label">{{ f.name }}
+              @if (f.role) { <span class="tag kind" data-kind="role">{{ i18n.t('cred.role.' + f.role) }}</span> }
+              @if (f.environment) { <span class="tag env" [class.prod]="isProd(f.environment)">{{ f.environment }}</span> }
+              @if (fieldDays(f) !== null) { <span class="tag kind" [attr.data-kind]="fieldDays(f)! < 0 ? 'expired' : fieldDays(f)! <= 30 ? 'expiring' : 'later'">{{ daysText(fieldDays(f)!) }}</span> }
+            </div>
+            @if (f.env) { <button class="link-btn mono small" (click)="copy(f.env)">{{ f.env }}</button> }
             <div class="secret small-secret" [class.revealed]="fieldPlain()[f.id] !== undefined">{{ fieldPlain()[f.id] ?? '•'.repeat(Math.min(16, f.length || 8)) }}</div>
             <div class="btn-pair">
               <button class="btn" (click)="toggleField(f)"><kp-icon [name]="fieldPlain()[f.id] !== undefined ? 'eyeOff' : 'eye'"/>
                 {{ i18n.t(fieldPlain()[f.id] !== undefined ? 'common.hide' : 'common.show') }}</button>
               <button class="btn" (click)="copyField(f)"><kp-icon name="copy"/>{{ i18n.t('common.copy') }}</button>
             </div>
+            @if (f.link) { <button class="link-btn small" (click)="openUrl(f.link)"><kp-icon name="external" [size]="16"/>{{ host(f.link) }}</button> }
+            @if (f.note) { <p class="hint">{{ f.note }}</p> }
           </section>
         } @else {
           <button class="card line" (click)="copy(f.value || '')" [disabled]="!f.value">
@@ -110,13 +117,13 @@ const REVEAL_MS = 30_000;
         </section>
       }
 
-      @if (e.twoFactorEnabled && kind() === 'password') { <p class="badge"><kp-icon name="shield" [size]="18"/>{{ i18n.t('detail.twoFactor') }}</p> }
+      @if (e.twoFactorEnabled && (kind() === 'password' || kind() === 'service')) { <p class="badge"><kp-icon name="shield" [size]="18"/>{{ i18n.t('detail.twoFactor') }}</p> }
 
-      @if (kind() === 'password' || kind() === 'apiKey') {
+      @if (kind() === 'password' || kind() === 'apiKey' || (kind() === 'service' && e.length)) {
         <section class="urgent">
           <button class="btn danger-soft big" (click)="nav.push({ name: 'newpwd', id: e.id })">
             <kp-icon name="refresh"/>{{ i18n.t(kind() === 'apiKey' ? 'detail.newKey' : changeUrl() ? 'detail.change' : 'detail.newPassword') }}</button>
-          @if (changeUrl() && kind() === 'password') { <p class="hint">{{ i18n.t('detail.changeHint') }}</p> }
+          @if (changeUrl() && kind() !== 'apiKey') { <p class="hint">{{ i18n.t('detail.changeHint') }}</p> }
         </section>
       }
 
@@ -171,9 +178,20 @@ export class DetailScreen implements OnDestroy {
   readonly expiry = computed(() => (this.entry() ? expiryState(this.entry()!) : null));
   readonly expiryText = computed(() => {
     const d = this.entry() ? daysLeft(this.entry()!) : null;
-    if (d === null) return '';
-    return d < 0 ? this.i18n.t('expiry.expiredAgo', { n: -d }) : d === 0 ? this.i18n.t('expiry.today') : this.i18n.t('expiry.inDays', { n: d });
+    return d === null ? '' : this.daysText(d);
   });
+
+  daysText(d: number): string {
+    return d < 0 ? this.i18n.t('expiry.expiredAgo', { n: -d }) : d === 0 ? this.i18n.t('expiry.today') : this.i18n.t('expiry.inDays', { n: d });
+  }
+
+  fieldDays(f: PublicField): number | null {
+    return daysUntil(f.expiresAt);
+  }
+
+  isProd(env: string): boolean {
+    return /^(prod|producci[oó]n|production|live)$/i.test(env);
+  }
   /** Valores de campos ocultos a la vista (se borran a los 30 s, al bloquear y al salir). */
   readonly fieldPlain = signal<Record<string, string | undefined>>({});
   readonly previewData = signal<({ name: string } & ({ kind: 'image'; dataUrl: string } | { kind: 'text'; text: string })) | null>(null);

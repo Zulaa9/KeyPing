@@ -135,8 +135,8 @@ export class ListScreen {
   private haystack(e: Entry): string {
     return fold([
       e.label, e.username, e.email, folderLabel(e.folder), e.folder, hostOf(e.loginUrl), hostOf(e.passwordChangeUrl), e.envName,
-      ...(e.tags || []),
-      ...(e.customFields || []).flatMap(f => (f.type === 'hidden' ? [f.name] : [f.name, f.value])),
+      e.environment, ...(e.tags || []), ...(e.projects || []),
+      ...(e.customFields || []).flatMap(f => [f.name, f.env, f.environment, f.note, f.type === 'hidden' ? '' : f.value]),
       ...(e.attachments || []).map(a => a.name)
     ].filter(Boolean).join(' '));
   }

@@ -7,6 +7,9 @@ import {
   AttachmentMeta,
   ElectronService,
   EntryKind,
+  EnvImportPlan,
+  EnvImportResult,
+  EnvScope,
   PasswordMeta,
   PublicCustomField
 } from '../../core/electron.service';
@@ -25,19 +28,26 @@ import { VaultSuggestions, collectSuggestions } from '../../core/vault-suggestio
 import { attachmentErrorKey, fileToBase64, formatBytes, MAX_ATTACHMENT_BYTES } from '../../core/attachments';
 import { folderName, joinFolder, normalizeFolderPath, parentFolder } from '../../../../core/folders';
 import {
+  CredentialHit,
   KindFilter,
+  ProjectNode,
   SortMode,
   TreeNode,
   VaultView,
+  buildProjects,
   buildTree,
   compareEntries,
   daysLeft,
+  daysUntil,
+  entryEnvironments,
   expiryState,
   inView,
   kindOf,
   loadRecent,
   normalizeSearch,
-  pushRecent
+  pushRecent,
+  searchCredentials,
+  stateFor
 } from './vault-view';
 
 type StrengthFilter = 'all' | 'strong' | 'medium' | 'weak';
@@ -46,7 +56,26 @@ type FolderDialog =
   | { mode: 'create'; parent: string; name: string; error?: string }
   | { mode: 'rename'; path: string; name: string; error?: string }
   | { mode: 'move'; path: string; target: string; error?: string };
-type EnvDialog = { folder: string; names: string[]; duplicates: string[]; skipped: string[]; password: string; busy: boolean; error?: string; done?: string };
+type EnvDialog = {
+  scope: EnvScope | string;
+  title: string;
+  /** Solo en proyectos: entorno elegido ('' = todos). */
+  project?: string;
+  environment?: string;
+  environments?: string[];
+  names: string[]; duplicates: string[]; skipped: string[]; password: string; busy: boolean; error?: string; done?: string;
+};
+type MergeDialog = { items: { entry: PasswordMeta; checked: boolean }[]; label: string; project: string; busy: boolean; error?: string };
+type ImportDialog = {
+  text: string;
+  project: string;
+  environment: string;
+  plan: EnvImportPlan | null;
+  targets: Record<number, string>;
+  busy: boolean;
+  error?: string;
+  result?: EnvImportResult;
+};
 type Preview = { name: string; kind: 'image'; dataUrl: string } | { name: string; kind: 'text'; text: string };
 
 const DENSITY_KEY = 'keyping.density';
@@ -72,11 +101,14 @@ export class PasswordsComponent implements OnInit, OnDestroy {
   // Vista
   view: VaultView = { type: 'all' };
   kindFilter: KindFilter = 'all';
-  readonly kindList: Exclude<KindFilter, 'all'>[] = ['password', 'apiKey', 'note', 'document'];
+  readonly kindList: Exclude<KindFilter, 'all'>[] = ['service', 'password', 'apiKey', 'note', 'document'];
   includeSubfolders = true;
   sort: SortMode = 'name';
   density: Density = 'compact';
   expanded = new Set<string>();
+  expandedProjects = new Set<string>();
+  /** Filtro de entorno de las credenciales de la ficha abierta ('' = todas). */
+  credEnvFilter = '';
   recentIds: string[] = [];
 
   // Búsqueda y filtros (los de 1.x se mantienen)
@@ -125,6 +157,8 @@ export class PasswordsComponent implements OnInit, OnDestroy {
   folderMenu: { visible: boolean; x: number; y: number; path: string } = { visible: false, x: 0, y: 0, path: '' };
   folderDialog: FolderDialog | null = null;
   envDialog: EnvDialog | null = null;
+  mergeDialog: MergeDialog | null = null;
+  importDialog: ImportDialog | null = null;
   deleteConfirmEntry: PasswordMeta | null = null;
   dragEntryId: string | null = null;
   dragFolder: string | null = null;
@@ -135,6 +169,7 @@ export class PasswordsComponent implements OnInit, OnDestroy {
   demoEntries: PasswordMeta[] = this.buildDemoEntries();
 
   private lockSub?: Subscription;
+  private vaultChangedUnsub?: () => void;
 
   constructor(
     private es: ElectronService,
@@ -158,9 +193,12 @@ export class PasswordsComponent implements OnInit, OnDestroy {
         this.revealedFields = {};
         this.preview = null;
         this.envDialog = null;
+        this.importDialog = null;
       }
     });
     this.recentIds = loadRecent();
+    // Cambios aprobados desde la conexión con Claude: se recarga la lista.
+    this.vaultChangedUnsub = this.es.onVaultChanged(() => void this.loadEntries());
     await this.loadEntries();
     const q = this.route.snapshot.queryParamMap;
     const v = q.get('view');
@@ -175,6 +213,7 @@ export class PasswordsComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.lockSub?.unsubscribe();
+    this.vaultChangedUnsub?.();
     clearInterval(this.copyTimer);
   }
 
@@ -311,7 +350,7 @@ export class PasswordsComponent implements OnInit, OnDestroy {
 
   /** Cuántos hay de cada tipo en la vista actual (con búsqueda y filtros, sin el filtro de tipo). */
   get kindCounts(): Record<KindFilter, number> {
-    const c: Record<KindFilter, number> = { all: 0, password: 0, apiKey: 0, note: 0, document: 0 };
+    const c: Record<KindFilter, number> = { all: 0, service: 0, password: 0, apiKey: 0, note: 0, document: 0 };
     const view: VaultView = this.searchTerm.trim() ? { type: 'all' } : this.view;
     const opts = { includeSubfolders: this.includeSubfolders, recentIds: this.recentIds };
     for (const e of this.filteredEntries) {
@@ -338,6 +377,7 @@ export class PasswordsComponent implements OnInit, OnDestroy {
       case 'unfiled': return this.t('passwords.defaultFolder');
       case 'tag': return `#${this.view.tag}`;
       case 'folder': return this.view.path.split('/').join(' › ');
+      case 'project': return this.view.environment ? `${this.view.project} · ${this.view.environment}` : this.view.project;
     }
   }
 
@@ -345,16 +385,41 @@ export class PasswordsComponent implements OnInit, OnDestroy {
     return this.view.type === 'folder' ? this.view.path : '';
   }
 
-  isView(type: VaultView['type'], arg?: string): boolean {
+  get currentProject(): { project: string; environment?: string } | null {
+    return this.view.type === 'project' ? { project: this.view.project, environment: this.view.environment } : null;
+  }
+
+  /** 2.1: proyectos con sus entornos (barra lateral). */
+  get projects(): ProjectNode[] {
+    return buildProjects(this.baseEntries);
+  }
+
+  isView(type: VaultView['type'], arg?: string, env?: string): boolean {
     if (this.view.type !== type) return false;
     if (type === 'folder') return (this.view as any).path === arg;
     if (type === 'tag') return (this.view as any).tag === arg;
+    if (type === 'project') return (this.view as any).project === arg && ((this.view as any).environment || '') === (env || '');
     return true;
+  }
+
+  toggleProject(name: string, ev?: Event): void {
+    ev?.stopPropagation();
+    const k = name.toLocaleLowerCase();
+    if (this.expandedProjects.has(k)) this.expandedProjects.delete(k);
+    else this.expandedProjects.add(k);
+  }
+
+  projectExpanded(name: string): boolean {
+    return this.expandedProjects.has(name.toLocaleLowerCase());
   }
 
   setView(view: VaultView): void {
     this.view = view;
     this.searchTerm = '';
+    if (view.type === 'project') {
+      this.expandedProjects.add(view.project.toLocaleLowerCase());
+      this.credEnvFilter = view.environment || '';
+    }
     if (view.type === 'folder') {
       // Despliega los antecesores para que la carpeta elegida se vea en el árbol.
       const segs = view.path.split('/');
@@ -453,6 +518,9 @@ export class PasswordsComponent implements OnInit, OnDestroy {
       this.t('kind.' + kindOf(entry)),
       entry.envName,
       ...(entry.customFields || []).flatMap(f => (f.type === 'hidden' ? [f.name] : [f.name, f.value])),
+      ...(entry.customFields || []).flatMap(f => [f.env, f.environment, f.note]),
+      ...(entry.projects || []),
+      entry.environment,
       ...(entry.attachments || []).map(a => a.name)
     ];
     const text = normalizeSearch(fields.filter(Boolean).join(' \u0000 '));
@@ -561,6 +629,12 @@ export class PasswordsComponent implements OnInit, OnDestroy {
   }
 
   getSecondaryLine(entry: PasswordMeta): string | null {
+    if (kindOf(entry) === 'service') {
+      const who = entry.username?.trim() || entry.email?.trim();
+      const n = this.credentialsOf(entry).length;
+      const count = n ? (n === 1 ? this.t('cred.countOne') : this.t('cred.count', { count: n })) : '';
+      return [who, count].filter(Boolean).join(' · ') || null;
+    }
     if (entry.username?.trim()) return entry.username;
     if (entry.email?.trim()) return entry.email;
     if (kindOf(entry) === 'apiKey' && entry.envName) return entry.envName;
@@ -632,12 +706,79 @@ export class PasswordsComponent implements OnInit, OnDestroy {
   }
 
   secretTitleKey(e: PasswordMeta): string {
-    return ({ password: 'passwords.detail.passwordTitle', apiKey: 'form.apiKey', note: 'form.noteContent', document: 'form.docNote' } as const)[kindOf(e)];
+    return ({ password: 'passwords.detail.passwordTitle', apiKey: 'form.apiKey', note: 'form.noteContent', document: 'form.docNote', service: 'form.accessPassword' } as const)[kindOf(e)];
   }
 
   hasSecret(e: PasswordMeta): boolean {
-    return kindOf(e) !== 'document' || (e.length || 0) > 0;
+    const k = kindOf(e);
+    return (k !== 'document' && k !== 'service') || (e.length || 0) > 0;
   }
+
+  // ------------------------------------------------------------------ credenciales (2.1)
+
+  /** Credenciales de una entrada: campos que no son enlaces sueltos. */
+  credentialsOf(e: PasswordMeta): PublicCustomField[] {
+    return (e.customFields || []).filter(f => f.type !== 'url' || !!f.role);
+  }
+
+  /** Enlaces sueltos de una ficha (sin datos de credencial). */
+  linksOf(e: PasswordMeta): PublicCustomField[] {
+    return (e.customFields || []).filter(f => f.type === 'url' && !f.role);
+  }
+
+  /** Entornos de las credenciales de la ficha (para el filtro). */
+  credEnvironments(e: PasswordMeta): string[] {
+    return entryEnvironments(e);
+  }
+
+  visibleCredentials(e: PasswordMeta): PublicCustomField[] {
+    const env = this.credEnvFilter.toLocaleLowerCase();
+    return this.credentialsOf(e).filter(f => !env || !f.environment || f.environment.toLocaleLowerCase() === env);
+  }
+
+  fieldExpiryState(f: PublicCustomField): 'expired' | 'expiring' | null {
+    return stateFor(daysUntil(f.expiresAt));
+  }
+
+  fieldExpiryLabel(f: PublicCustomField): string {
+    const d = daysUntil(f.expiresAt);
+    if (d === null) return '';
+    if (d < 0) return this.t('expiry.expiredAgo', { days: -d });
+    if (d === 0) return this.t('expiry.today');
+    return this.t('expiry.inDays', { days: d });
+  }
+
+  fieldExpiryDate(f: PublicCustomField): string {
+    return f.expiresAt ? new Date(f.expiresAt).toLocaleDateString(this.i18n.currentLanguage) : '';
+  }
+
+  roleLabel(f: PublicCustomField): string {
+    if (f.role) return this.t('cred.role.' + f.role);
+    return this.t(f.type === 'hidden' ? 'cred.role.secret' : 'fields.type.' + f.type);
+  }
+
+  /** Cuántas credenciales caducadas tiene la entrada (insignia de la lista). */
+  expiredCredentials(e: PasswordMeta): number {
+    return (e.customFields || []).filter(f => this.fieldExpiryState(f) === 'expired').length;
+  }
+
+  /** 2.1: credenciales que encajan con la búsqueda (se pueden copiar sin abrir la ficha). */
+  get credentialHits(): CredentialHit[] {
+    if (!this.searchTerm.trim()) return [];
+    return searchCredentials(this.filteredEntries, this.searchTerm);
+  }
+
+  fieldOf(hit: CredentialHit): PublicCustomField | undefined {
+    return hit.entry.customFields?.find(f => f.id === hit.fieldId);
+  }
+
+  async copyHit(hit: CredentialHit, ev?: Event): Promise<void> {
+    const f = this.fieldOf(hit);
+    if (f) await this.copyField(hit.entry, f, ev);
+  }
+
+  trackHit(_i: number, h: CredentialHit): string { return `${h.entry.id}:${h.fieldId}`; }
+  trackProject(_i: number, p: ProjectNode): string { return p.name; }
 
   trackEntry(_i: number, e: PasswordMeta): string { return e.id; }
   trackNode(_i: number, n: TreeNode): string { return n.path; }
@@ -772,6 +913,10 @@ export class PasswordsComponent implements OnInit, OnDestroy {
 
   async onSelect(entry: PasswordMeta): Promise<void> {
     if (this.editingDetail && this.selected?.id !== entry.id) this.cancelDetailEdit();
+    if (this.selected?.id !== entry.id) {
+      const env = this.view.type === 'project' ? this.view.environment || '' : '';
+      this.credEnvFilter = env && entryEnvironments(entry).includes(env.toLocaleLowerCase()) ? env : '';
+    }
     this.selected = entry;
     this.detailError = null;
     this.attError = null;
@@ -1210,9 +1355,33 @@ export class PasswordsComponent implements OnInit, OnDestroy {
     this.closeFolderMenu();
     try {
       const p = await this.es.previewEnv(path);
-      this.envDialog = { folder: path, names: p.names, duplicates: p.duplicates, skipped: p.skipped || [], password: '', busy: false };
+      this.envDialog = { scope: path, title: this.folderLabel(path), names: p.names, duplicates: p.duplicates, skipped: p.skipped || [], password: '', busy: false };
     } catch {
       this.detailError = this.t('passwords.error.saveFailed');
+    }
+  }
+
+  /** 2.1: .env de un proyecto (y entorno): junta las credenciales de todas sus fichas. */
+  async openProjectEnvDialog(project: string, environment = ''): Promise<void> {
+    const node = this.projects.find(p => p.name.toLocaleLowerCase() === project.toLocaleLowerCase());
+    const environments = node?.environments.map(e => e.name) || [];
+    this.envDialog = { scope: { project }, title: project, project, environment, environments, names: [], duplicates: [], skipped: [], password: '', busy: false };
+    await this.refreshProjectEnv();
+  }
+
+  async refreshProjectEnv(): Promise<void> {
+    const d = this.envDialog;
+    if (!d || !d.project) return;
+    d.scope = d.environment ? { project: d.project, environment: d.environment } : { project: d.project };
+    d.done = undefined;
+    d.error = undefined;
+    try {
+      const p = await this.es.previewEnv(d.scope);
+      d.names = p.names;
+      d.duplicates = p.duplicates;
+      d.skipped = p.skipped || [];
+    } catch {
+      d.error = this.t('env.error.generic');
     }
   }
 
@@ -1229,16 +1398,156 @@ export class PasswordsComponent implements OnInit, OnDestroy {
     d.done = undefined;
     try {
       if (action === 'copy') {
-        const r = await this.es.copyEnv(d.folder, d.password);
+        const r = await this.es.copyEnv(d.scope, d.password);
         d.done = this.t('env.copied', { count: r.count });
       } else {
-        const r = await this.es.saveEnv(d.folder, d.password);
+        const r = await this.es.saveEnv(d.scope, d.password);
         d.done = r.saved ? this.t('env.saved', { count: r.count }) : undefined;
       }
       d.password = '';
     } catch (err) {
       const msg = String((err as any)?.message || '');
       d.error = this.t(msg.includes('env-wrong-password') ? 'env.error.password' : msg.includes('env-cooldown') ? 'env.error.cooldown' : 'env.error.generic');
+    } finally {
+      d.busy = false;
+    }
+  }
+
+  // ------------------------------------------------------------------ juntar en una ficha (2.1)
+
+  /** Abre «Juntar en una ficha» con las entradas de una carpeta (y subcarpetas) ya marcadas. */
+  openMergeDialog(path: string): void {
+    this.closeFolderMenu();
+    if (this.showDemo) return;
+    const items = this.entries
+      .filter(e => inView(e, { type: 'folder', path }, { includeSubfolders: true, recentIds: [] }))
+      .sort((a, b) => compareEntries(a, b, 'name', { type: 'all' }, []))
+      .map(entry => ({ entry, checked: true }));
+    const base = items.find(i => kindOf(i.entry) === 'service') || items.find(i => kindOf(i.entry) === 'password');
+    const project = path.split('/')[0] && this.suggestions.projects?.some(p => p.toLocaleLowerCase() === path.split('/')[0].toLocaleLowerCase()) ? path.split('/')[0] : '';
+    this.mergeDialog = { items, label: base?.entry.label || folderName(path), project, busy: false };
+  }
+
+  /** Lo que pasa con cada entrada al juntarla (para explicarlo en el diálogo). */
+  mergeRole(e: PasswordMeta, d: MergeDialog): string {
+    const base = d.items.find(i => i.checked && kindOf(i.entry) === 'service') || d.items.find(i => i.checked && kindOf(i.entry) === 'password');
+    if (base?.entry.id === e.id) return this.t('merge.asAccess');
+    return this.t('merge.asCredential');
+  }
+
+  get mergeCount(): number {
+    return this.mergeDialog?.items.filter(i => i.checked).length || 0;
+  }
+
+  async confirmMerge(): Promise<void> {
+    const d = this.mergeDialog;
+    if (!d || d.busy) return;
+    const ids = d.items.filter(i => i.checked).map(i => i.entry.id);
+    if (ids.length < 2) return void (d.error = this.t('merge.error.two'));
+    d.busy = true;
+    d.error = undefined;
+    try {
+      const res = await this.es.mergeIntoService(ids, { label: d.label.trim() || undefined, projects: d.project.trim() ? [d.project.trim()] : [] });
+      this.mergeDialog = null;
+      await this.loadEntries();
+      await this.passwordCountSvc.refreshFromDisk();
+      const created = this.entries.find(e => e.id === res.entry.id);
+      if (created) await this.onSelect(created);
+      this.detailNotice = this.t('merge.done', { count: res.merged + 1 });
+    } catch (err) {
+      const msg = String((err as any)?.message || '');
+      d.error = this.t(msg.includes('too-many') ? 'merge.error.tooMany' : msg.includes('too-long') ? 'merge.error.tooLong' : 'passwords.error.saveFailed');
+    } finally {
+      if (this.mergeDialog) this.mergeDialog.busy = false;
+    }
+  }
+
+  // ------------------------------------------------------------------ importar .env (2.1)
+
+  openImportDialog(): void {
+    if (this.showDemo) return;
+    const p = this.currentProject;
+    this.importDialog = { text: '', project: p?.project || '', environment: p?.environment || '', plan: null, targets: {}, busy: false };
+  }
+
+  closeImportDialog(): void {
+    if (this.importDialog) this.importDialog.text = '';
+    this.importDialog = null;
+  }
+
+  async onImportFile(ev: Event): Promise<void> {
+    const input = ev.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (file) await this.loadImportFile(file);
+  }
+
+  async onImportDrop(ev: DragEvent): Promise<void> {
+    ev.preventDefault();
+    const file = ev.dataTransfer?.files?.[0];
+    if (file) await this.loadImportFile(file);
+  }
+
+  private async loadImportFile(file: File): Promise<void> {
+    const d = this.importDialog;
+    if (!d) return;
+    if (file.size > 512 * 1024) return void (d.error = this.t('envImport.error.tooLarge'));
+    d.text = await file.text();
+    await this.previewImport();
+  }
+
+  async previewImport(): Promise<void> {
+    const d = this.importDialog;
+    if (!d || d.busy) return;
+    d.error = undefined;
+    d.result = undefined;
+    if (!d.text.trim()) return void (d.plan = null);
+    d.busy = true;
+    try {
+      d.plan = await this.es.envImportPreview(d.text, { project: d.project.trim() || undefined, environment: d.environment.trim() || undefined, targets: d.targets });
+      if (!d.plan.items.length) d.error = this.t('envImport.error.empty');
+    } catch {
+      d.error = this.t('envImport.error.generic');
+    } finally {
+      d.busy = false;
+    }
+  }
+
+  /** Destinos posibles de una línea: fichas de servicio existentes, una nueva y no importar. */
+  get importTargets(): { value: string; label: string }[] {
+    const fichas = this.entries
+      .filter(e => kindOf(e) === 'service')
+      .sort((a, b) => (a.label || '').localeCompare(b.label || ''))
+      .map(e => ({ value: e.id, label: e.label || this.t('passwords.list.noLabel') }));
+    return fichas;
+  }
+
+  async setImportTarget(line: number, target: string): Promise<void> {
+    const d = this.importDialog;
+    if (!d) return;
+    d.targets = { ...d.targets, [line]: target };
+    await this.previewImport();
+  }
+
+  get importCounts(): { add: number; update: number; same: number; skip: number } {
+    const c = { add: 0, update: 0, same: 0, skip: 0 };
+    for (const i of this.importDialog?.plan?.items || []) c[i.action]++;
+    return c;
+  }
+
+  async applyImport(): Promise<void> {
+    const d = this.importDialog;
+    if (!d || d.busy || !d.plan) return;
+    d.busy = true;
+    d.error = undefined;
+    try {
+      d.result = await this.es.envImportApply(d.text, { project: d.project.trim() || undefined, environment: d.environment.trim() || undefined, targets: d.targets });
+      d.text = '';
+      d.plan = null;
+      await this.loadEntries();
+      await this.passwordCountSvc.refreshFromDisk();
+    } catch {
+      d.error = this.t('envImport.error.generic');
     } finally {
       d.busy = false;
     }
@@ -1256,6 +1565,8 @@ export class PasswordsComponent implements OnInit, OnDestroy {
     (ev as KeyboardEvent).stopPropagation?.();
     if (this.preview) return void (this.preview = null);
     if (this.envDialog) return this.closeEnvDialog();
+    if (this.importDialog) return this.closeImportDialog();
+    if (this.mergeDialog) return void (this.mergeDialog = null);
     if (this.folderDialog) return void (this.folderDialog = null);
     if (this.historyModalOpen) return this.closeHistoryModal();
     this.closeFolderMenu();

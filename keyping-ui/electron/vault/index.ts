@@ -1,14 +1,16 @@
 import { randomUUID } from 'crypto';
-import { loadVault, saveVault, checkVaultIntegrity, vaultFileExists, backupLegacyVault } from './file';
+import { loadVault, saveVault, checkVaultIntegrity, vaultFileExists, backupLegacyVault, backupVaultBeforeMerge } from './file';
 import { withVaultLock } from './fsutil';
 import type { VaultEntry, VaultData } from './types';
 import { encryptVault, decryptVault, loadOrCreateHmacKey, hmacSha256 } from './crypto';
 import { loadSettings, saveSettings, DEFAULT_MAX_HISTORY } from './settings';
 import { VaultOps } from '../../core/vault-ops';
+import type { EnvScope } from '../../core/env-export';
+import type { EnvImportOptions, MergeOptions, MergeResult } from '../../core/service-ops';
 import { HASH_VERSION, SCHEMA_VERSION, mapImportedEntries as coreMapImportedEntries } from '../../core/vault-model';
 import type { ImportExtras, NewAttachment } from '../../core/vault-ops';
 import type { EntryTemplate } from '../../core/types';
-import type { EntryMetaInput, ImportEntry } from '../../core/vault-model';
+import type { CredentialMetaPatch, EntryMetaInput, ImportEntry } from '../../core/vault-model';
 import {
   MasterExportPayload,
   assertMasterPayload,
@@ -64,6 +66,7 @@ const ops = new VaultOps({
 //  - hashes SHA-256 planos → HMAC-SHA256 con clave de vault y fuera el campo `password` duplicado (1.1);
 //  - esquema 2 (KeyPing 2.0): antes de la primera escritura se guarda una copia cifrada idéntica de la
 //    bóveda 1.x en keyping-vault.kp.bak-1. Las entradas no cambian: las carpetas de un nivel ya son rutas.
+//  - esquema 3 (KeyPing 2.1): igual, copia de la bóveda 2.0 en keyping-vault.kp.bak-2.
 export async function runStartupMigrations(): Promise<{ backedUp: boolean }> {
   return withVaultLock(async () => {
   if (!(await vaultFileExists())) return { backedUp: false };
@@ -73,7 +76,7 @@ export async function runStartupMigrations(): Promise<{ backedUp: boolean }> {
   if (!needsHash && !needsSchema) return { backedUp: false };
 
   let backedUp = false;
-  if (needsSchema) backedUp = await backupLegacyVault();
+  if (needsSchema) backedUp = await backupLegacyVault(vault.schemaVersion ?? 1);
 
   if (needsHash) {
     const hmacKey = await getHmacKey();
@@ -124,18 +127,36 @@ export const getAttachmentData = (entryId: string, attachmentId: string) => ops.
 export const renameAttachment = (entryId: string, attachmentId: string, name: string) => ops.renameAttachment(entryId, attachmentId, name);
 export const removeAttachment = (entryId: string, attachmentId: string) => ops.removeAttachment(entryId, attachmentId);
 export const getAttachmentUsage = () => ops.attachmentUsage();
-export const getEnvBlock = (folder: string, header?: string) => ops.envBlock(folder, header);
+export const getEnvBlock = (scope: EnvScope | string, header?: string) => ops.envBlock(scope, header);
+// 2.1: fichas de servicio
+export async function mergeEntriesIntoService(ids: string[], opts: MergeOptions): Promise<MergeResult> {
+  await backupVaultBeforeMerge();
+  return ops.mergeEntries(ids, opts);
+}
+export const updateCredentialMeta = (entryId: string, fieldId: string, patch: CredentialMetaPatch) =>
+  ops.updateCredentialMeta(entryId, fieldId, patch);
+export const getEnvImportPlan = (text: string, opts: EnvImportOptions) => ops.envImportPlan(text, opts);
+export const importEnvText = (text: string, opts: EnvImportOptions) => ops.envImport(text, opts);
 export const compactVault = (opts?: { keepOnlyCurrent?: boolean; maxHistoryPerEntry?: number }) => ops.compact(opts);
 
 export async function getHistorySettings(): Promise<{ maxHistoryPerEntry: number }> {
-  return await loadSettings();
+  return { maxHistoryPerEntry: (await loadSettings()).maxHistoryPerEntry };
+}
+
+/** Conexión con Claude (MCP de estructura): apagada por defecto. */
+export async function getMcpEnabled(): Promise<boolean> {
+  return (await loadSettings()).mcpEnabled;
+}
+
+export async function setMcpEnabled(enabled: boolean): Promise<boolean> {
+  return (await saveSettings({ mcpEnabled: enabled === true })).mcpEnabled;
 }
 
 export async function updateHistorySettings(maxHistoryPerEntry: number): Promise<{ maxHistoryPerEntry: number }> {
   if (typeof maxHistoryPerEntry !== 'number' || !Number.isFinite(maxHistoryPerEntry)) {
     throw new Error('invalid-history-limit');
   }
-  return await saveSettings({ maxHistoryPerEntry });
+  return { maxHistoryPerEntry: (await saveSettings({ maxHistoryPerEntry })).maxHistoryPerEntry };
 }
 
 // ---------------------------------------------------------------------------

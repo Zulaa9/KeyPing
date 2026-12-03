@@ -1,8 +1,22 @@
-import type { CustomFieldType, EntryKind, EntryMetaPatch, PasswordMeta } from '../../core/electron.service';
+import type { CredentialRole, CustomFieldType, EntryKind, EntryMetaPatch, PasswordMeta } from '../../core/electron.service';
 
 import { checkEntryUrl } from '../../core/url-utils';
 
-export type FormField = { id?: string; name: string; type: CustomFieldType; value: string };
+export type FormField = {
+  id?: string;
+  name: string;
+  type: CustomFieldType;
+  value: string;
+  // 2.1: datos de credencial (la caducidad va como «AAAA-MM-DD» en el formulario)
+  role?: CredentialRole | '';
+  env?: string;
+  environment?: string;
+  expires?: string;
+  link?: string;
+  note?: string;
+  /** Solo interfaz: datos de credencial desplegados. */
+  open?: boolean;
+};
 
 /** Estado editable de un elemento (alta o edición). Las fechas van como «AAAA-MM-DD». */
 export type EntryFormModel = {
@@ -21,12 +35,15 @@ export type EntryFormModel = {
   customFields: FormField[];
   templateId: string;
   pinned: boolean;
+  projects: string[];
+  environment: string;
 };
 
 export function emptyForm(kind: EntryKind = 'password'): EntryFormModel {
   return {
     kind, label: '', secret: '', username: '', email: '', loginUrl: '', passwordChangeUrl: '', folder: '',
-    twoFactorEnabled: false, tags: [], expires: '', envName: '', customFields: [], templateId: '', pinned: false
+    twoFactorEnabled: false, tags: [], expires: '', envName: '', customFields: [], templateId: '', pinned: false,
+    projects: [], environment: ''
   };
 }
 
@@ -49,10 +66,18 @@ export function formFromEntry(e: PasswordMeta, hiddenValues: Record<string, stri
       id: f.id,
       name: f.name,
       type: f.type,
-      value: f.type === 'hidden' ? hiddenValues[f.id] ?? '' : f.value ?? ''
+      value: f.type === 'hidden' ? hiddenValues[f.id] ?? '' : f.value ?? '',
+      role: f.role || '',
+      env: f.env || '',
+      environment: f.environment || '',
+      expires: f.expiresAt ? dateInputFromMs(f.expiresAt) : '',
+      link: f.link || '',
+      note: f.note || ''
     })),
     templateId: e.templateId || '',
-    pinned: !!e.pinned
+    pinned: !!e.pinned,
+    projects: [...(e.projects || [])],
+    environment: e.environment || ''
   };
 }
 
@@ -74,23 +99,37 @@ export function msFromDateInput(value: string): number | null {
 export function patchFromForm(m: EntryFormModel): EntryMetaPatch {
   const isPwd = m.kind === 'password';
   const isKey = m.kind === 'apiKey';
+  const isSvc = m.kind === 'service';
+  const access = isPwd || isKey || isSvc;
   return {
     kind: m.kind,
     label: m.label.trim(),
-    username: isPwd || isKey ? m.username.trim() : '',
-    email: isPwd || isKey ? m.email.trim() : '',
-    loginUrl: isPwd || isKey ? m.loginUrl.trim() : '',
-    passwordChangeUrl: isPwd || isKey ? m.passwordChangeUrl.trim() : '',
+    username: access ? m.username.trim() : '',
+    email: access ? m.email.trim() : '',
+    loginUrl: access ? m.loginUrl.trim() : '',
+    passwordChangeUrl: access ? m.passwordChangeUrl.trim() : '',
     folder: m.folder,
-    twoFactorEnabled: isPwd ? m.twoFactorEnabled : false,
+    twoFactorEnabled: isPwd || isSvc ? m.twoFactorEnabled : false,
     tags: m.tags,
     expiresAt: msFromDateInput(m.expires),
     envName: isKey ? m.envName.trim() || null : null,
     customFields: m.customFields
       .filter(f => f.name.trim())
-      .map(f => ({ id: f.id, name: f.name.trim(), type: f.type, value: f.value })),
+      .map(f => {
+        const out: NonNullable<EntryMetaPatch['customFields']>[number] = { id: f.id, name: f.name.trim(), type: f.type, value: f.value };
+        if (f.role) out.role = f.role;
+        if (f.env?.trim()) out.env = f.env.trim();
+        if (f.environment?.trim()) out.environment = f.environment.trim();
+        const exp = msFromDateInput(f.expires || '');
+        if (exp) out.expiresAt = exp;
+        if (f.link?.trim()) out.link = f.link.trim();
+        if (f.note?.trim()) out.note = f.note.trim();
+        return out;
+      }),
     templateId: m.templateId || null,
-    pinned: m.pinned
+    pinned: m.pinned,
+    projects: m.projects,
+    environment: isKey ? m.environment.trim() || null : null
   };
 }
 
@@ -112,10 +151,10 @@ export function suggestEnvName(label: string): string {
  */
 export function validateEntryForm(m: EntryFormModel, mode: 'create' | 'edit'): { error: string; field?: string } | null {
   const isText = m.kind === 'note' || m.kind === 'document';
-  const needsSecret = mode === 'create' && m.kind !== 'document';
+  const needsSecret = mode === 'create' && m.kind !== 'document' && m.kind !== 'service';
   if (needsSecret && !m.secret) return { error: m.kind === 'note' ? 'form.error.noteRequired' : 'add.error.required', field: 'secret' };
   if (m.secret.length > (isText ? 65536 : 4096)) return { error: 'form.error.tooLong', field: 'secret' };
-  if (m.kind === 'password' || m.kind === 'apiKey') {
+  if (m.kind === 'password' || m.kind === 'apiKey' || m.kind === 'service') {
     for (const key of ['loginUrl', 'passwordChangeUrl'] as const) {
       const v = m[key].trim();
       if (v && !checkEntryUrl(v).ok) return { error: 'passwords.error.invalidUrl', field: key };
@@ -126,6 +165,8 @@ export function validateEntryForm(m: EntryFormModel, mode: 'create' | 'edit'): {
     const f = m.customFields[i];
     if (f.value && !f.name.trim()) return { error: 'form.error.fieldName', field: `field-${i}` };
     if (f.type === 'url' && f.value.trim() && !checkEntryUrl(f.value.trim()).ok) return { error: 'passwords.error.invalidUrl', field: `field-${i}` };
+    if (f.env?.trim() && !ENV_NAME_PATTERN.test(f.env.trim())) return { error: 'form.error.envName', field: `field-${i}` };
+    if (f.link?.trim() && !checkEntryUrl(f.link.trim()).ok) return { error: 'passwords.error.invalidUrl', field: `field-${i}` };
   }
   return null;
 }

@@ -91,6 +91,10 @@
   &.kind-apiKey { background: rgba(167, 139, 250, 0.16); color: #c4b5fd; }
   &.kind-note { background: rgba(250, 204, 21, 0.12); color: #fde047; }
   &.kind-document { background: rgba(45, 212, 191, 0.13); color: #5eead4; }
+  &.kind-service { background: rgba(96, 165, 250, 0.16); color: #93c5fd; }
+  &.cred-role { background: rgba(167, 139, 250, 0.12); color: #c4b5fd; font-weight: 600; }
+  &.env { background: rgba(56, 189, 248, 0.13); color: #7dd3fc; font-weight: 600; }
+  &.env.prod { background: rgba(251, 146, 60, 0.15); color: #fdba74; }
   &.expired { background: rgba(248, 113, 113, 0.18); color: #fca5a5; }
   &.expiring { background: rgba(251, 191, 36, 0.16); color: #fcd34d; }
 }
@@ -133,4 +137,19 @@
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+
+/* 2.1: proyecto (chip verde) */
+.proj {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 17px;
+  border: 1px solid rgba(132, 204, 22, 0.35);
+  background: rgba(132, 204, 22, 0.08);
+  color: #bef264;
+  white-space: nowrap;
+  cursor: default;
 }

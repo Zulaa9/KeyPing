@@ -125,9 +125,12 @@ contextBridge.exposeInMainWorld('keyping', {
     ipcRenderer.invoke('keyping:attachment:rename', entryId, attachmentId, name),
   removeAttachment: (entryId: string, attachmentId: string) => ipcRenderer.invoke('keyping:attachment:remove', entryId, attachmentId),
   getAttachmentUsage: () => ipcRenderer.invoke('keyping:attachment:usage'),
-  previewEnv: (folder: string) => ipcRenderer.invoke('keyping:env:preview', folder),
-  copyEnv: (folder: string, password: string) => ipcRenderer.invoke('keyping:env:copy', folder, password),
-  saveEnv: (folder: string, password: string) => ipcRenderer.invoke('keyping:env:save', folder, password),
+  previewEnv: (scope: unknown) => ipcRenderer.invoke('keyping:env:preview', scope),
+  copyEnv: (scope: unknown, password: string) => ipcRenderer.invoke('keyping:env:copy', scope, password),
+  saveEnv: (scope: unknown, password: string) => ipcRenderer.invoke('keyping:env:save', scope, password),
+  mergeIntoService: (ids: string[], opts: unknown) => ipcRenderer.invoke('keyping:service:merge', ids, opts),
+  envImportPreview: (text: string, opts: unknown) => ipcRenderer.invoke('keyping:envImport:preview', text, opts),
+  envImportApply: (text: string, opts: unknown) => ipcRenderer.invoke('keyping:envImport:apply', text, opts),
 
   // Auth: password verified in main process, session key derived there.
   authUnlock: (password: string, legacyCheck?: { salt: string; check: string; iterations: number } | null) =>
@@ -144,6 +147,14 @@ contextBridge.exposeInMainWorld('keyping', {
     ipcRenderer.on('keyping:session:locked', wrapped);
     return () => ipcRenderer.removeListener('keyping:session:locked', wrapped);
   },
+  /** 2.1: la conexión con Claude cambió la bóveda (con permiso de la persona). */
+  onVaultChanged: (listener: () => void): (() => void) => {
+    const wrapped = () => listener();
+    ipcRenderer.on('keyping:vault:changed', wrapped);
+    return () => ipcRenderer.removeListener('keyping:vault:changed', wrapped);
+  },
+  mcpStatus: (lang?: string) => ipcRenderer.invoke('keyping:mcp:status', lang),
+  mcpSet: (enabled: boolean, lang?: string) => ipcRenderer.invoke('keyping:mcp:set', enabled, lang),
   authVerify: (password: string) => ipcRenderer.invoke('keyping:auth:verify', password),
   sessionLock: () => ipcRenderer.invoke('keyping:session:lock'),
 

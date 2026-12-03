@@ -33,13 +33,23 @@ export type VaultImportPreview = {
   masterPayload?: any;
 };
 
-export type EntryKind = 'password' | 'apiKey' | 'note' | 'document';
+export type EntryKind = 'password' | 'apiKey' | 'note' | 'document' | 'service';
 export type CustomFieldType = 'text' | 'url' | 'hidden';
+export type CredentialRole = 'apiKey' | 'token' | 'secret' | 'password' | 'id' | 'other';
+/** Datos de credencial (2.1) de un campo: sirven en cualquier tipo de elemento. */
+export type CredentialExtras = {
+  role?: CredentialRole;
+  env?: string;
+  environment?: string;
+  expiresAt?: number;
+  link?: string;
+  note?: string;
+};
 /** En la lista, los campos ocultos llegan sin valor (solo su longitud). */
-export type PublicCustomField = { id: string; name: string; type: CustomFieldType; value?: string; length?: number };
-export type CustomFieldInput = { id?: string; name: string; type: CustomFieldType; value: string };
+export type PublicCustomField = { id: string; name: string; type: CustomFieldType; value?: string; length?: number } & CredentialExtras;
+export type CustomFieldInput = { id?: string; name: string; type: CustomFieldType; value: string } & CredentialExtras;
 export type AttachmentMeta = { id: string; name: string; mime: string; size: number; addedAt: number; sha256: string };
-export type TemplateField = { name: string; type: CustomFieldType };
+export type TemplateField = { name: string; type: CustomFieldType; role?: CredentialRole; env?: string };
 export type EntryTemplate = { id: string; name: string; kind: EntryKind; icon?: string; fields: TemplateField[]; builtIn?: boolean };
 
 /** Metadatos editables de una entrada 2.0 (se envían como objeto). */
@@ -61,6 +71,8 @@ export type EntryMetaPatch = {
   pinned?: boolean;
   templateId?: string | null;
   envName?: string | null;
+  projects?: string[];
+  environment?: string | null;
 };
 
 export type PasswordMeta = {
@@ -73,6 +85,8 @@ export type PasswordMeta = {
   pinned?: boolean;
   templateId?: string;
   envName?: string;
+  projects?: string[];
+  environment?: string;
   createdAt: number;
   updatedAt?: number;
   twoFactorEnabled?: boolean;
@@ -191,10 +205,29 @@ type KeypingApi = {
   renameAttachment(entryId: string, attachmentId: string, name: string): Promise<boolean>;
   removeAttachment(entryId: string, attachmentId: string): Promise<boolean>;
   getAttachmentUsage(): Promise<{ used: number; limit: number; perFile: number }>;
-  previewEnv(folder: string): Promise<{ names: string[]; duplicates: string[]; skipped?: string[] }>;
-  copyEnv(folder: string, password: string): Promise<{ count: number; duplicates?: string[] }>;
-  saveEnv(folder: string, password: string): Promise<{ count: number; saved: boolean; duplicates?: string[] }>;
+  previewEnv(scope: EnvScope | string): Promise<{ names: string[]; duplicates: string[]; skipped?: string[] }>;
+  copyEnv(scope: EnvScope | string, password: string): Promise<{ count: number; duplicates?: string[] }>;
+  saveEnv(scope: EnvScope | string, password: string): Promise<{ count: number; saved: boolean; duplicates?: string[] }>;
+  mergeIntoService?(ids: string[], opts: { label?: string; projects?: string[] }): Promise<{ entry: PasswordMeta; merged: number; fields: number; attachments: number }>;
+  envImportPreview?(text: string, opts: EnvImportOptions): Promise<EnvImportPlan>;
+  envImportApply?(text: string, opts: EnvImportOptions): Promise<EnvImportResult>;
+  onVaultChanged?(listener: () => void): () => void;
+  mcpStatus?(lang?: string): Promise<McpStatus>;
+  mcpSet?(enabled: boolean, lang?: string): Promise<McpStatus>;
 };
+
+/** Conexión con Claude (MCP de estructura, 2.1). */
+export type McpStatus = { enabled: boolean; running: boolean; error?: string; config: { command: string; args: string[]; env: Record<string, string> } };
+
+/** Ámbito del .env: carpeta, o proyecto y entorno (2.1). */
+export type EnvScope = { folder?: string; project?: string; environment?: string };
+export type EnvImportOptions = { project?: string; environment?: string; targets?: Record<number, string> };
+export type EnvImportItem = {
+  line: number; name: string; length: number; fieldName: string; role: CredentialRole; visible: boolean;
+  serviceId: string | null; environment: string; target: string; targetLabel: string; action: 'add' | 'update' | 'same' | 'skip';
+};
+export type EnvImportPlan = { items: EnvImportItem[]; newFichas: string[]; empty: number };
+export type EnvImportResult = { added: number; updated: number; same: number; skipped: number; linked?: number; created: string[]; fichas: string[] };
 
 @Injectable({ providedIn: 'root' })
 export class ElectronService {
@@ -404,7 +437,35 @@ export class ElectronService {
   renameAttachment(entryId: string, attachmentId: string, name: string) { return this.need().renameAttachment(entryId, attachmentId, name); }
   removeAttachment(entryId: string, attachmentId: string) { return this.need().removeAttachment(entryId, attachmentId); }
   getAttachmentUsage() { return this.need().getAttachmentUsage(); }
-  previewEnv(folder: string) { return this.need().previewEnv(folder); }
-  copyEnv(folder: string, password: string) { return this.need().copyEnv(folder, password); }
-  saveEnv(folder: string, password: string) { return this.need().saveEnv(folder, password); }
+  previewEnv(scope: EnvScope | string) { return this.need().previewEnv(scope); }
+  copyEnv(scope: EnvScope | string, password: string) { return this.need().copyEnv(scope, password); }
+  saveEnv(scope: EnvScope | string, password: string) { return this.need().saveEnv(scope, password); }
+  mergeIntoService(ids: string[], opts: { label?: string; projects?: string[] } = {}) {
+    const api = this.need();
+    if (!api.mergeIntoService) throw new Error('not-supported');
+    return api.mergeIntoService(ids, opts);
+  }
+  envImportPreview(text: string, opts: EnvImportOptions = {}) {
+    const api = this.need();
+    if (!api.envImportPreview) throw new Error('not-supported');
+    return api.envImportPreview(text, opts);
+  }
+  envImportApply(text: string, opts: EnvImportOptions = {}) {
+    const api = this.need();
+    if (!api.envImportApply) throw new Error('not-supported');
+    return api.envImportApply(text, opts);
+  }
+  mcpStatus(lang?: string): Promise<McpStatus | null> {
+    const api = this.need();
+    return api.mcpStatus ? api.mcpStatus(lang) : Promise.resolve(null);
+  }
+  mcpSet(enabled: boolean, lang?: string): Promise<McpStatus> {
+    const api = this.need();
+    if (!api.mcpSet) throw new Error('not-supported');
+    return api.mcpSet(enabled, lang);
+  }
+  /** Avisa cuando la bóveda cambia desde fuera de la ventana (Claude, con permiso). */
+  onVaultChanged(listener: () => void): () => void {
+    return this.api?.onVaultChanged?.(listener) ?? (() => {});
+  }
 }

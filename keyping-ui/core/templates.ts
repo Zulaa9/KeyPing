@@ -1,6 +1,7 @@
 // Plantillas de serie (2.0). No se guardan en la bóveda: el nombre y los campos son claves de traducción
 // que la interfaz resuelve al crear el elemento, así los campos quedan en el idioma de quien los crea.
-import type { EntryKind, CustomFieldType } from './types';
+import type { CredentialRole, EntryKind, CustomFieldType } from './types';
+import { SERVICE_CATALOG } from './service-catalog';
 
 export type BuiltInTemplate = {
   id: string;
@@ -8,10 +9,15 @@ export type BuiltInTemplate = {
   nameKey: string;
   kind: EntryKind;
   icon: string;
-  /** Claves de traducción de los nombres de campo. */
-  fields: { nameKey: string; type: CustomFieldType }[];
+  /** Claves de traducción de los nombres de campo (o `name` literal: términos del propio servicio). */
+  fields: { nameKey?: string; name?: string; type: CustomFieldType; role?: CredentialRole; env?: string }[];
   /** Sugiere rellenar el nombre de variable de entorno. */
   env?: boolean;
+  /** 2.1: nombre literal de la ficha (marca) en lugar de `nameKey`. */
+  label?: string;
+  loginUrl?: string;
+  /** 2.1: plantilla de ficha de servicio del catálogo. */
+  service?: boolean;
 };
 
 export const BUILT_IN_TEMPLATES: readonly BuiltInTemplate[] = [
@@ -50,4 +56,19 @@ export const BUILT_IN_TEMPLATES: readonly BuiltInTemplate[] = [
   },
   { id: 'builtin:note', nameKey: 'tpl.note', kind: 'note', icon: 'note', fields: [] },
   { id: 'builtin:document', nameKey: 'tpl.document', kind: 'document', icon: 'file', fields: [] }
+];
+
+/** 2.1: fichas de servicio (una por servicio del catálogo) y una en blanco. */
+export const SERVICE_TEMPLATES: readonly BuiltInTemplate[] = [
+  ...SERVICE_CATALOG.map(svc => ({
+    id: `builtin:svc-${svc.id}`,
+    nameKey: '',
+    label: svc.label,
+    kind: 'service' as EntryKind,
+    icon: svc.icon || 'store',
+    loginUrl: svc.loginUrl,
+    service: true,
+    fields: svc.fields.map(f => ({ nameKey: f.nameKey, name: f.name, type: f.type, role: f.role, env: f.env }))
+  })),
+  { id: 'builtin:service', nameKey: 'tpl.service', kind: 'service', icon: 'store', service: true, fields: [] }
 ];

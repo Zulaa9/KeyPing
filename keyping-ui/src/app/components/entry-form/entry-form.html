@@ -33,9 +33,9 @@
     </div>
 
     <!-- Secreto principal -->
-    <label class="field span-3" *ngIf="isPwd || isKey">
+    <label class="field span-3" *ngIf="isPwd || isKey || isSvc">
       <span class="label">
-        {{ (isPwd ? 'add.field.password' : 'form.apiKey') | t }}
+        {{ (isPwd ? 'add.field.password' : isSvc ? 'form.accessPassword' : 'form.apiKey') | t }}
         <span class="muted tiny" *ngIf="mode === 'edit'">· {{ 'form.secretEditHint' | t }}</span>
       </span>
       <span class="secret-row">
@@ -49,14 +49,14 @@
           spellcheck="false"
           [(ngModel)]="model.secret"
           (ngModelChange)="onSecretInput()"
-          [placeholder]="mode === 'edit' ? '•'.repeat(currentSecretLength || 8) : ((isPwd ? 'add.placeholder.password' : 'form.placeholder.apiKey') | t)"
+          [placeholder]="mode === 'edit' ? '•'.repeat(currentSecretLength || 8) : ((isPwd ? 'add.placeholder.password' : isSvc ? 'form.placeholder.accessPassword' : 'form.placeholder.apiKey') | t)"
         />
         <button type="button" class="btn ghost small" (click)="showSecret = !showSecret" [attr.aria-pressed]="showSecret">
           {{ showSecret ? ('passwords.actions.hide' | t) : ('passwords.actions.show' | t) }}
         </button>
-        <button type="button" class="btn ghost small" (click)="generate()" *ngIf="isPwd">{{ 'passwords.actions.generate' | t }}</button>
+        <button type="button" class="btn ghost small" (click)="generate()" *ngIf="isPwd || isSvc">{{ 'passwords.actions.generate' | t }}</button>
       </span>
-      <div class="check" *ngIf="check && isPwd" [ngClass]="check.level" role="status">
+      <div class="check" *ngIf="check && (isPwd || isSvc)" [ngClass]="check.level" role="status">
         <strong>{{ check.title }}</strong> <span>{{ check.message }}</span>
       </div>
     </label>
@@ -96,7 +96,12 @@
           placeholder="OPENAI_API_KEY" spellcheck="false" />
         <small class="hint">{{ 'form.hint.envName' | t }}</small>
       </label>
-      <label class="field" *ngIf="isPwd">
+      <div class="field" *ngIf="isKey">
+        <span class="label">{{ 'cred.environment' | t }}</span>
+        <kp-combobox [options]="environmentOpts" [(value)]="model.environment" [placeholder]="'cred.environmentAll' | t"
+          [ariaLabel]="'cred.environment' | t"></kp-combobox>
+      </div>
+      <label class="field" *ngIf="isPwd || isSvc">
         <span class="label">{{ 'passwords.field.loginUrl' | t }}</span>
         <input class="kp-input" type="text" name="loginUrl" [class.invalid]="errors['loginUrl']" [(ngModel)]="model.loginUrl"
           [placeholder]="'add.placeholder.loginUrl' | t" />
@@ -106,14 +111,19 @@
         <input class="kp-input" type="text" name="loginUrl" [class.invalid]="errors['loginUrl']" [(ngModel)]="model.loginUrl"
           placeholder="https://platform.example.com/api-keys" />
       </label>
-      <label class="field span-2">
-        <span class="label">{{ (isPwd ? 'passwords.field.changeUrl' : 'form.rotateUrl') | t }}</span>
+      <label class="field" [class.span-2]="!isSvc">
+        <span class="label">{{ (isKey ? 'form.rotateUrl' : 'passwords.field.changeUrl') | t }}</span>
         <input class="kp-input" type="text" name="passwordChangeUrl" [class.invalid]="errors['passwordChangeUrl']"
           [(ngModel)]="model.passwordChangeUrl" [placeholder]="'add.placeholder.changeUrl' | t" />
       </label>
     </ng-container>
 
     <!-- Organización -->
+    <div class="field span-3">
+      <span class="label">{{ 'projects.label' | t }}</span>
+      <kp-tag-input [(value)]="model.projects" [suggestions]="projectSuggestions" [placeholder]="'projects.placeholder' | t" [ariaLabel]="'projects.label' | t"></kp-tag-input>
+      <small class="hint">{{ 'projects.hint' | t }}</small>
+    </div>
     <div class="field span-2">
       <span class="label">{{ 'tags.label' | t }}</span>
       <kp-tag-input [(value)]="model.tags" [suggestions]="tagSuggestions"></kp-tag-input>
@@ -124,70 +134,108 @@
       <small class="hint">{{ 'form.hint.expires' | t }}</small>
     </label>
 
-    <label class="check-inline span-3" *ngIf="isPwd">
+    <label class="check-inline span-3" *ngIf="isPwd || isSvc">
       <input type="checkbox" name="twoFactor" [(ngModel)]="model.twoFactorEnabled" />
       <span>{{ 'passwords.field.twoFactor' | t }}</span>
     </label>
   </div>
 
-  <!-- Campos personalizados -->
-  <section class="custom-fields">
+  <!-- Campos personalizados / credenciales -->
+  <section class="custom-fields" [class.creds]="isSvc">
     <div class="cf-head">
-      <h4>{{ 'fields.title' | t }}</h4>
-      <div class="cf-add">
+      <h4>{{ (isSvc ? 'cred.title' : 'fields.title') | t }}</h4>
+      <div class="cf-add" *ngIf="isSvc">
+        <button type="button" class="btn ghost small" (click)="addField('hidden', 'apiKey')">+ {{ 'cred.add.secret' | t }}</button>
+        <button type="button" class="btn ghost small" (click)="addField('text', 'id')">+ {{ 'cred.add.id' | t }}</button>
+        <button type="button" class="btn ghost small" (click)="addField('url')">+ {{ 'fields.type.url' | t }}</button>
+      </div>
+      <div class="cf-add" *ngIf="!isSvc">
         <button type="button" class="btn ghost small" (click)="addField('text')">+ {{ 'fields.type.text' | t }}</button>
         <button type="button" class="btn ghost small" (click)="addField('url')">+ {{ 'fields.type.url' | t }}</button>
         <button type="button" class="btn ghost small" (click)="addField('hidden')">+ {{ 'fields.type.hidden' | t }}</button>
       </div>
     </div>
-    <p class="muted tiny" *ngIf="!model.customFields.length">{{ 'fields.empty' | t }}</p>
-    <div class="cf-row" *ngFor="let f of model.customFields; let i = index; trackBy: trackField" [class.invalid]="errors['field-' + i]">
-      <div class="cf-name">
-        <kp-combobox [options]="fieldNames" [(value)]="f.name" [placeholder]="'fields.namePlaceholder' | t"
-          [ariaLabel]="'fields.name' | t" [invalid]="!!errors['field-' + i] && !f.name"></kp-combobox>
+    <p class="muted tiny" *ngIf="!model.customFields.length">{{ (isSvc ? 'cred.empty' : 'fields.empty') | t }}</p>
+    <div class="cf-item" *ngFor="let f of model.customFields; let i = index; trackBy: trackField" [class.invalid]="errors['field-' + i]" [class.open]="f.open">
+      <div class="cf-row">
+        <div class="cf-name">
+          <kp-combobox [options]="fieldNames" [(value)]="f.name" [placeholder]="(isSvc ? 'cred.namePlaceholder' : 'fields.namePlaceholder') | t"
+            [ariaLabel]="'fields.name' | t" [invalid]="!!errors['field-' + i] && !f.name"></kp-combobox>
+        </div>
+        <select class="kp-select cf-type" [(ngModel)]="f.type" [name]="'ftype' + i" [attr.aria-label]="'fields.type' | t">
+          <option value="text">{{ 'fields.type.text' | t }}</option>
+          <option value="url">{{ 'fields.type.url' | t }}</option>
+          <option value="hidden">{{ 'fields.type.hidden' | t }}</option>
+        </select>
+        <div class="cf-value">
+          <input
+            *ngIf="f.type === 'url'"
+            class="kp-input"
+            type="text"
+            [name]="'fval' + i"
+            autocomplete="off"
+            spellcheck="false"
+            [(ngModel)]="f.value"
+            [placeholder]="'fields.urlPlaceholder' | t"
+            [attr.aria-label]="(f.name || ('fields.name' | t)) + ': ' + ('fields.value' | t)"
+          />
+          <!-- Texto y oculto admiten varias líneas (p. ej. una clave SSH privada): un input las perdería. -->
+          <textarea
+            *ngIf="f.type !== 'url'"
+            class="kp-input cf-text"
+            rows="1"
+            [class.mono]="f.type === 'hidden'"
+            [class.masked]="f.type === 'hidden' && !shownFields.has(i)"
+            [name]="'fval' + i"
+            autocomplete="off"
+            spellcheck="false"
+            [(ngModel)]="f.value"
+            [placeholder]="'fields.valuePlaceholder' | t"
+            [attr.aria-label]="(f.name || ('fields.name' | t)) + ': ' + ('fields.value' | t)"
+          ></textarea>
+          <button type="button" class="btn ghost icon" *ngIf="f.type === 'hidden'" (click)="toggleFieldShown(i)"
+            [attr.aria-label]="(shownFields.has(i) ? 'passwords.actions.hide' : 'passwords.actions.show') | t">
+            {{ shownFields.has(i) ? '◡' : '◉' }}
+          </button>
+        </div>
+        <div class="cf-actions">
+          <button type="button" class="btn ghost icon" *ngIf="f.type !== 'url'" (click)="toggleFieldOpen(i)" [class.on]="fieldHasExtras(f)"
+            [attr.aria-expanded]="!!f.open" [attr.aria-label]="'cred.details' | t" [title]="'cred.details' | t">{{ f.open ? '▾' : '⚙' }}</button>
+          <button type="button" class="btn ghost icon" (click)="moveField(i, -1)" [disabled]="i === 0" [attr.aria-label]="'fields.up' | t">↑</button>
+          <button type="button" class="btn ghost icon" (click)="moveField(i, 1)" [disabled]="i === model.customFields.length - 1" [attr.aria-label]="'fields.down' | t">↓</button>
+          <button type="button" class="btn ghost icon danger-text" (click)="removeField(i)" [attr.aria-label]="'fields.remove' | t">×</button>
+        </div>
       </div>
-      <select class="kp-select cf-type" [(ngModel)]="f.type" [name]="'ftype' + i" [attr.aria-label]="'fields.type' | t">
-        <option value="text">{{ 'fields.type.text' | t }}</option>
-        <option value="url">{{ 'fields.type.url' | t }}</option>
-        <option value="hidden">{{ 'fields.type.hidden' | t }}</option>
-      </select>
-      <div class="cf-value">
-        <input
-          *ngIf="f.type === 'url'"
-          class="kp-input"
-          type="text"
-          [name]="'fval' + i"
-          autocomplete="off"
-          spellcheck="false"
-          [(ngModel)]="f.value"
-          [placeholder]="'fields.urlPlaceholder' | t"
-          [attr.aria-label]="(f.name || ('fields.name' | t)) + ': ' + ('fields.value' | t)"
-        />
-        <!-- Texto y oculto admiten varias líneas (p. ej. una clave SSH privada): un input las perdería. -->
-        <textarea
-          *ngIf="f.type !== 'url'"
-          class="kp-input cf-text"
-          rows="1"
-          [class.mono]="f.type === 'hidden'"
-          [class.masked]="f.type === 'hidden' && !shownFields.has(i)"
-          [name]="'fval' + i"
-          autocomplete="off"
-          spellcheck="false"
-          [(ngModel)]="f.value"
-          [placeholder]="'fields.valuePlaceholder' | t"
-          [attr.aria-label]="(f.name || ('fields.name' | t)) + ': ' + ('fields.value' | t)"
-        ></textarea>
-        <button type="button" class="btn ghost icon" *ngIf="f.type === 'hidden'" (click)="toggleFieldShown(i)"
-          [attr.aria-label]="(shownFields.has(i) ? 'passwords.actions.hide' : 'passwords.actions.show') | t">
-          {{ shownFields.has(i) ? '◡' : '◉' }}
-        </button>
-      </div>
-      <div class="cf-actions">
-        <button type="button" class="btn ghost icon" (click)="moveField(i, -1)" [disabled]="i === 0" [attr.aria-label]="'fields.up' | t">↑</button>
-        <button type="button" class="btn ghost icon" (click)="moveField(i, 1)" [disabled]="i === model.customFields.length - 1" [attr.aria-label]="'fields.down' | t">↓</button>
-        <button type="button" class="btn ghost icon danger-text" (click)="removeField(i)" [attr.aria-label]="'fields.remove' | t">×</button>
+      <div class="cf-extra" *ngIf="f.open && f.type !== 'url'">
+        <label class="field">
+          <span class="label">{{ 'cred.role' | t }}</span>
+          <select class="kp-select" [(ngModel)]="f.role" [name]="'frole' + i">
+            <option value="">—</option>
+            <option *ngFor="let r of roles" [value]="r">{{ 'cred.role.' + r | t }}</option>
+          </select>
+        </label>
+        <label class="field">
+          <span class="label">{{ 'form.envName' | t }}</span>
+          <input class="kp-input mono" type="text" [name]="'fenv' + i" [(ngModel)]="f.env" placeholder="WHATSAPP_TOKEN" spellcheck="false" autocomplete="off" />
+        </label>
+        <div class="field">
+          <span class="label">{{ 'cred.environment' | t }}</span>
+          <kp-combobox [options]="environmentOpts" [(value)]="f.environment" [placeholder]="'cred.environmentAll' | t" [ariaLabel]="'cred.environment' | t"></kp-combobox>
+        </div>
+        <label class="field">
+          <span class="label">{{ 'form.expires' | t }}</span>
+          <input class="kp-input" type="date" [name]="'fexp' + i" [(ngModel)]="f.expires" />
+        </label>
+        <label class="field span-2">
+          <span class="label">{{ 'cred.link' | t }}</span>
+          <input class="kp-input" type="text" [name]="'flink' + i" [(ngModel)]="f.link" [placeholder]="'cred.linkPlaceholder' | t" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="field span-3">
+          <span class="label">{{ 'cred.note' | t }}</span>
+          <input class="kp-input" type="text" [name]="'fnote' + i" [(ngModel)]="f.note" [placeholder]="'cred.notePlaceholder' | t" maxlength="1024" />
+        </label>
       </div>
     </div>
-    <p class="muted tiny" *ngIf="model.customFields.length && isKey">{{ 'fields.envHint' | t }}</p>
+    <p class="muted tiny" *ngIf="model.customFields.length && (isKey || isSvc)">{{ 'cred.envHint' | t }}</p>
   </section>
 </div>

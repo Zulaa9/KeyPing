@@ -1,4 +1,6 @@
 // Punto de entrada del proceso principal (Electron).
+import type { EnvScope } from '../core/env-export';
+import type { EnvImportOptions } from '../core/service-ops';
 import {
   app,
   BrowserWindow,
@@ -53,6 +55,12 @@ import {
   removeAttachment,
   getAttachmentUsage,
   getEnvBlock,
+  mergeEntriesIntoService,
+  getEnvImportPlan,
+  importEnvText,
+  updateCredentialMeta,
+  getMcpEnabled,
+  setMcpEnabled,
 } from './vault';
 import type { ImportExtras } from '../core/vault-ops';
 import { ATTACHMENT_PREVIEW_MIME, metaFrom, publicFields, toPublic } from '../core/public-entry';
@@ -92,6 +100,9 @@ import { ClipboardClearSessionManager } from './clipboard-clear-session';
 import { writeSecretToWindowsClipboard } from './windows-clipboard';
 import { getLinuxWindowIcon } from './window-icon';
 import { disableSpellcheckDownloads } from './spellcheck';
+import { McpHost } from './mcp/host';
+import { runBridge } from './mcp/bridge';
+import type { ChangeRequest, StructureApi } from '../core/structure-mcp';
 
 // En la app instalada no se permite abrir un puerto de depuración remota: otro programa del
 // equipo podría lanzar KeyPing así y leer la sesión desbloqueada. (Los fuses ya bloquean
@@ -116,6 +127,23 @@ if (!app.isPackaged && process.env.KEYPING_USER_DATA_DIR) {
   // La versión de Microsoft Store tiene datos propios (dentro del paquete; se borran al
   // desinstalarla) y nunca lee ni copia la bóveda de la versión de GitHub (%APPDATA%\keyping-ui).
   app.setPath('userData', storeUserDataDir(app.getPath('appData')));
+}
+
+// Modo puente de la conexión con Claude: Claude lanza el propio ejecutable con --keyping-mcp-bridge y habla por
+// stdio. Este proceso no abre ventanas ni toma el bloqueo de instancia única: solo reenvía al KeyPing abierto
+// por el socket local (los fuses impiden ELECTRON_RUN_AS_NODE, así que no se usa).
+export const MCP_BRIDGE_FLAG = '--keyping-mcp-bridge';
+const MCP_BRIDGE_MODE = process.argv.includes(MCP_BRIDGE_FLAG);
+if (MCP_BRIDGE_MODE) {
+  const flagIndex = process.argv.indexOf('--data-dir');
+  const vaultDir = flagIndex >= 0 && process.argv[flagIndex + 1] ? path.resolve(process.argv[flagIndex + 1]) : app.getPath('userData');
+  // Los archivos de Chromium de este proceso van a una carpeta temporal, nunca junto a la bóveda.
+  app.setPath('userData', path.join(app.getPath('temp'), 'keyping-mcp-bridge'));
+  app.disableHardwareAcceleration();
+  app.dock?.hide();
+  runBridge(vaultDir, process.stdin, process.stdout, app.getVersion());
+  process.stdin.on('end', () => app.exit(0));
+  process.stdin.on('close', () => app.exit(0));
 }
 
 const CLIPBOARD_TTL_MS = 20_000;
@@ -315,8 +343,10 @@ function createWindow() {
 // Antes de que exista ninguna sesión: evita que Electron descargue diccionarios ortográficos.
 app.on('session-created', session => disableSpellcheckDownloads(session));
 
-const gotSingleInstanceLock = app.requestSingleInstanceLock();
-if (!gotSingleInstanceLock) {
+const gotSingleInstanceLock = MCP_BRIDGE_MODE ? false : app.requestSingleInstanceLock();
+if (MCP_BRIDGE_MODE) {
+  // Nada más: el puente ya está en marcha.
+} else if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
@@ -343,6 +373,7 @@ if (!gotSingleInstanceLock) {
 
     void autoUpdateService.initialize();
     createWindow();
+    if (await getMcpEnabled().catch(() => false)) await startMcp();
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });
@@ -354,6 +385,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  void mcpHost?.stop();
   void clipboardSessionManager.clearNowIfOwned();
   clipboardSessionManager.dispose();
   lockSession(false);
@@ -970,23 +1002,43 @@ async function verifyMasterForEnv(password: unknown): Promise<void> {
   key.fill(0);
 }
 
+// Ámbito del .env: carpeta (texto, como en la 2.0) o { project, environment } (2.1).
+function envScopeArg(value: unknown): EnvScope | string {
+  if (typeof value === 'string') return strArg(value);
+  if (!value || typeof value !== 'object') throw new Error('invalid-argument');
+  const v = value as Record<string, unknown>;
+  const out: EnvScope = {};
+  if (v['project'] !== undefined) out.project = strArg(v['project'], 64);
+  if (v['folder'] !== undefined) out.folder = strArg(v['folder']);
+  if (v['environment'] !== undefined) out.environment = strArg(v['environment'], 64);
+  return out;
+}
+
+function envHeader(scope: EnvScope | string): string {
+  if (typeof scope === 'string') return `KeyPing · ${scope || '/'}`;
+  if (scope.project) return `KeyPing · ${scope.project}${scope.environment ? ` · ${scope.environment}` : ''}`;
+  return `KeyPing · ${scope.folder || '/'}`;
+}
+
 // Resumen sin valores: qué variables saldrían (para mostrarlo antes de pedir la contraseña).
-handle('keyping:env:preview', async (folder: unknown) => {
-  const block = await getEnvBlock(strArg(folder));
+handle('keyping:env:preview', async (scope: unknown) => {
+  const block = await getEnvBlock(envScopeArg(scope));
   return { names: block.names, duplicates: block.duplicates, skipped: block.skipped };
 }, { unlocked: true });
 
-handle('keyping:env:copy', async (folder: unknown, password: unknown) => {
+handle('keyping:env:copy', async (scope: unknown, password: unknown) => {
   await verifyMasterForEnv(password);
-  const block = await getEnvBlock(strArg(folder), `KeyPing · ${strArg(folder) || '/'}`);
+  const s = envScopeArg(scope);
+  const block = await getEnvBlock(s, envHeader(s));
   if (!block.count) return { count: 0 };
   await copySensitiveText(block.text);
   return { count: block.count, duplicates: block.duplicates };
 }, { unlocked: true });
 
-handle('keyping:env:save', async (folder: unknown, password: unknown) => {
+handle('keyping:env:save', async (scope: unknown, password: unknown) => {
   await verifyMasterForEnv(password);
-  const block = await getEnvBlock(strArg(folder), `KeyPing · ${strArg(folder) || '/'}`);
+  const s = envScopeArg(scope);
+  const block = await getEnvBlock(s, envHeader(s));
   if (!block.count || !win) return { count: 0, saved: false };
   const res = await dialog.showSaveDialog(win, { defaultPath: '.env', showHiddenFiles: true } as any);
   if (res.canceled || !res.filePath) return { count: block.count, saved: false };
@@ -994,9 +1046,168 @@ handle('keyping:env:save', async (folder: unknown, password: unknown) => {
   return { count: block.count, saved: true, duplicates: block.duplicates };
 }, { unlocked: true });
 
+// 2.1: juntar entradas en una ficha de servicio (con copia de la bóveda antes).
+handle('keyping:service:merge', (ids: unknown, opts: unknown) => {
+  if (!Array.isArray(ids) || ids.length < 2 || ids.length > 200) throw new Error('invalid-argument');
+  const o = opts && typeof opts === 'object' ? opts as Record<string, unknown> : {};
+  const projects = Array.isArray(o['projects']) ? o['projects'].slice(0, 20).map(p => strArg(p, 64)) : undefined;
+  return mergeEntriesIntoService(ids.map(asId), { label: o['label'] === undefined ? undefined : strArg(o['label'], 512), projects });
+}, { unlocked: true });
+
+// 2.1: importar un .env. El plan no lleva valores; el texto se lee de nuevo al aplicar.
+const MAX_ENV_TEXT = 512 * 1024;
+function envImportOpts(value: unknown): EnvImportOptions {
+  const o = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  const out: EnvImportOptions = {};
+  if (o['project'] !== undefined) out.project = strArg(o['project'], 64);
+  if (o['environment'] !== undefined) out.environment = strArg(o['environment'], 64);
+  if (o['targets'] && typeof o['targets'] === 'object') {
+    const targets: Record<number, string> = {};
+    for (const [line, target] of Object.entries(o['targets'] as Record<string, unknown>).slice(0, 2000)) {
+      const n = Number(line);
+      if (Number.isInteger(n) && n > 0) targets[n] = strArg(target, 160);
+    }
+    out.targets = targets;
+  }
+  return out;
+}
+handle('keyping:envImport:preview', (text: unknown, opts: unknown) =>
+  getEnvImportPlan(strArg(text, MAX_ENV_TEXT), envImportOpts(opts)), { unlocked: true });
+handle('keyping:envImport:apply', (text: unknown, opts: unknown) =>
+  importEnvText(strArg(text, MAX_ENV_TEXT), envImportOpts(opts)), { unlocked: true });
+
 handle('window:minimize', () => { win?.minimize(); });
 handle('window:maximize', () => {
   if (win?.isMaximized()) win.unmaximize();
   else win?.maximize();
 });
 handle('window:close', () => { win?.close(); });
+
+/* -------------------- Conexión con Claude (MCP de estructura, 2.1) --------------------- */
+// Apagada por defecto. Claude ve y ordena la estructura (nunca valores) por un socket local o una tubería con
+// nombre, sin red; cada cambio lo aprueba la persona en un cuadro de diálogo de KeyPing.
+
+let mcpHost: McpHost | null = null;
+let mcpError = '';
+let mcpLang: 'es' | 'en' = app.getLocale().toLowerCase().startsWith('es') ? 'es' : 'en';
+let mcpConfirmQueue: Promise<unknown> = Promise.resolve();
+
+const MCP_TEXT = {
+  es: {
+    title: 'Claude quiere cambiar tu bóveda',
+    allow: 'Permitir',
+    deny: 'No permitir',
+    detail: 'Claude solo ve nombres y estructura, nunca valores. Si no lo has pedido tú, pulsa «No permitir».',
+    move: (s: string, n: number) => `Mover ${n} ficha(s) a «${s || 'Sin carpeta'}»`,
+    'projects-add': (s: string, n: number) => `Añadir el proyecto «${s}» a ${n} ficha(s)`,
+    'projects-remove': (s: string, n: number) => `Quitar el proyecto «${s}» de ${n} ficha(s)`,
+    'projects-replace': (s: string, n: number) => `Dejar solo el proyecto «${s}» en ${n} ficha(s)`,
+    rename: (s: string) => `Renombrar a «${s}»`,
+    merge: (s: string, n: number) => `Juntar ${n} elementos en la ficha «${s}» (antes se hace una copia de la bóveda)`,
+    credential: (s: string) => `Cambiar los datos de una credencial (no su valor): ${s}`
+  },
+  en: {
+    title: 'Claude wants to change your vault',
+    allow: 'Allow',
+    deny: 'Don\'t allow',
+    detail: 'Claude only sees names and structure, never values. If you did not ask for this, choose "Don\'t allow".',
+    move: (s: string, n: number) => `Move ${n} card(s) to "${s || 'No folder'}"`,
+    'projects-add': (s: string, n: number) => `Add project "${s}" to ${n} card(s)`,
+    'projects-remove': (s: string, n: number) => `Remove project "${s}" from ${n} card(s)`,
+    'projects-replace': (s: string, n: number) => `Keep only project "${s}" on ${n} card(s)`,
+    rename: (s: string) => `Rename to "${s}"`,
+    merge: (s: string, n: number) => `Merge ${n} items into the card "${s}" (the vault is backed up first)`,
+    credential: (s: string) => `Change a credential's details (not its value): ${s}`
+  }
+} as const;
+
+function confirmMcpChange(change: ChangeRequest): Promise<boolean> {
+  // Un cuadro cada vez: las peticiones se ponen en cola.
+  const run = async (): Promise<boolean> => {
+    if (!win || win.isDestroyed() || !isUnlocked()) return false;
+    const t = MCP_TEXT[mcpLang];
+    const describe = (t as any)[change.action] as ((s: string, n: number) => string) | undefined;
+    const items = change.items.slice(0, 12).map(i => `• ${i}`);
+    if (change.items.length > 12) items.push(`… +${change.items.length - 12}`);
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    const res = await dialog.showMessageBox(win, {
+      type: 'question',
+      title: t.title,
+      message: describe ? describe(change.summary, change.items.length) : change.action,
+      detail: `${items.join('\n')}\n\n${t.detail}`,
+      buttons: [t.deny, t.allow],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    });
+    return res.response === 1;
+  };
+  const next = mcpConfirmQueue.then(run, run);
+  mcpConfirmQueue = next.catch(() => false);
+  return next;
+}
+
+function notifyVaultChanged(): void {
+  if (win && !win.isDestroyed()) win.webContents.send('keyping:vault:changed');
+}
+
+const mcpApi: StructureApi = {
+  isUnlocked: () => isUnlocked(),
+  entries: () => getVaultEntries(),
+  folders: () => listFolders(),
+  confirm: change => confirmMcpChange(change),
+  moveToFolder: async (id, folder) => { await updateEntryMeta(id, { folder }); notifyVaultChanged(); },
+  setProjects: async (id, projects) => { await updateEntryMeta(id, { projects }); notifyVaultChanged(); },
+  rename: async (id, label) => { await updateEntryMeta(id, { label }); notifyVaultChanged(); },
+  merge: async (ids, opts) => {
+    const res = await mergeEntriesIntoService(ids, opts);
+    notifyVaultChanged();
+    return { id: res.entry.id, merged: res.merged };
+  },
+  updateCredential: async (entryId, fieldId, patch) => { await updateCredentialMeta(entryId, fieldId, patch); notifyVaultChanged(); }
+};
+
+async function startMcp(): Promise<void> {
+  if (mcpHost?.running) return;
+  mcpHost = new McpHost({ dataDir: dataDir(), version: app.getVersion(), api: mcpApi });
+  try {
+    await mcpHost.start();
+    mcpError = '';
+  } catch (err: any) {
+    mcpError = String(err?.message || err);
+    mcpHost = null;
+  }
+}
+
+async function stopMcp(): Promise<void> {
+  await mcpHost?.stop();
+  mcpHost = null;
+  mcpError = '';
+}
+
+/** Configuración para Claude: el propio ejecutable de KeyPing en modo puente, por stdio. */
+function mcpClientConfig() {
+  const args = [MCP_BRIDGE_FLAG, '--data-dir', dataDir()];
+  // Sin empaquetar, el ejecutable es Electron y necesita la carpeta de la app.
+  if (!app.isPackaged) args.unshift(app.getAppPath());
+  return { command: process.execPath, args, env: {} as Record<string, string> };
+}
+
+async function mcpStatus() {
+  return { enabled: await getMcpEnabled(), running: !!mcpHost?.running, error: mcpError || undefined, config: mcpClientConfig() };
+}
+
+function langArg(value: unknown): void {
+  if (value === 'es' || value === 'en') mcpLang = value;
+}
+
+handle('keyping:mcp:status', async (lang: unknown) => { langArg(lang); return mcpStatus(); });
+handle('keyping:mcp:set', async (enabled: unknown, lang: unknown) => {
+  langArg(lang);
+  const on = await setMcpEnabled(enabled === true);
+  if (on) await startMcp();
+  else await stopMcp();
+  return mcpStatus();
+}, { unlocked: true });

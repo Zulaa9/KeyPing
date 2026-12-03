@@ -1,0 +1,51 @@
+# Conexión con Claude (MCP de estructura) · KeyPing 2.1
+
+Claude puede **ver y ordenar la estructura** de la bóveda, nunca sus valores. Está **apagada por defecto**
+(Ajustes › Conexión con Claude).
+
+## Qué ve y qué no
+
+| Ve | No ve nunca |
+| --- | --- |
+| Nombre, tipo, carpeta, proyectos, entorno y etiquetas de cada ficha | Contraseñas, claves, tokens ni ningún valor de campo (tampoco los visibles) |
+| Credenciales: nombre, papel, variable `.env`, entorno y caducidad | Usuario y correo (solo si existen) |
+| Dominio del enlace de acceso | Adjuntos, notas ni historial |
+
+## Qué puede hacer
+
+| Herramienta | Qué hace | Confirmación |
+| --- | --- | --- |
+| `keyping_get_structure` | Estructura completa o filtrada por proyecto o carpeta | No (solo lectura) |
+| `keyping_env_variables` | Nombres de variables de un proyecto/entorno y credenciales sin variable | No (solo lectura) |
+| `keyping_move_to_folder` | Mover fichas a una carpeta | Sí |
+| `keyping_set_projects` | Añadir, quitar o sustituir proyectos | Sí |
+| `keyping_rename` | Renombrar una ficha | Sí |
+| `keyping_merge_into_service` | Juntar en una ficha de servicio (con copia previa de la bóveda) | Sí |
+| `keyping_update_credential` | Nombre, papel, variable o entorno de una credencial (no su valor) | Sí |
+
+No hay herramientas para leer valores, crear secretos ni borrar. Los valores se añaden en KeyPing (por ejemplo,
+con «Importar .env», que clasifica las variables en el propio equipo).
+
+## Cómo funciona
+
+- Al activarla, KeyPing escucha en un **socket local** (`keyping-mcp.sock` en la carpeta de datos, permisos 0600) o,
+  en Windows, en una **tubería con nombre**. No abre ningún puerto de red.
+- Claude lanza el propio ejecutable de KeyPing con `--keyping-mcp-bridge --data-dir <carpeta>`: ese proceso no abre
+  ventanas, habla MCP por stdio y reenvía las llamadas a la app abierta. (`ELECTRON_RUN_AS_NODE` no sirve: el fuse
+  `runAsNode` está desactivado a propósito.)
+- El puente se identifica con un token aleatorio que la app escribe al activarse en `keyping-mcp-token` (0600) y borra
+  al apagarse. Sin token no se atiende nada.
+- Con KeyPing bloqueado, Claude no ve nada. Cada cambio abre un cuadro nativo «Permitir / No permitir» y, si se
+  rechaza, no se toca la bóveda.
+
+## Configuración en Claude
+
+Ajustes › Conexión con Claude muestra la configuración exacta de este equipo, con botones para copiarla en Claude
+Desktop (`claude_desktop_config.json`) o como comando de Claude Code (`claude mcp add keyping --scope user -- …`).
+
+## Pruebas
+
+- `npm run test:core` (`core/tests/v21-mcp.test.ts`) y `npm run test:electron` (`electron/tests/mcp.test.ts`).
+- `npm run test:desktop-e2e`: app real con bóveda temporal y el puente real lanzado como lo haría Claude.
+- Probado en Linux (también con la app empaquetada y los fuses activos). **Pendiente** en Windows, macOS y en la
+  versión de Microsoft Store (MSIX), donde lanzar el ejecutable desde fuera del paquete puede no estar permitido.
