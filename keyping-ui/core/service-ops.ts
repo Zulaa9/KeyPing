@@ -254,7 +254,8 @@ export function planEnvImport(vault: VaultData, text: string, opts: EnvImportOpt
   return { items, newFichas: [...newFichas], empty };
 }
 
-export type EnvImportResult = { added: number; updated: number; same: number; skipped: number; created: string[]; fichas: string[] };
+/** linked: fichas existentes que solo ganaron el proyecto elegido o pasaron una credencial a oculta (sin versión nueva). */
+export type EnvImportResult = { added: number; updated: number; same: number; skipped: number; linked: number; created: string[]; fichas: string[] };
 
 /**
  * Aplica la importación: crea las fichas que falten (con el proyecto elegido) y añade o actualiza las
@@ -265,7 +266,7 @@ export function applyEnvImport(vault: VaultData, text: string, opts: EnvImportOp
   const { resolved } = resolve(vault, text, opts);
   const byLine = new Map(resolved.map(r => [r.pair.line, r]));
   const project = opts.project?.trim() ? sanitizeProjects([opts.project])[0] : undefined;
-  const result: EnvImportResult = { added: 0, updated: 0, same: 0, skipped: 0, created: [], fichas: [] };
+  const result: EnvImportResult = { added: 0, updated: 0, same: 0, skipped: 0, linked: 0, created: [], fichas: [] };
   const created = new Map<string, VaultEntry>();
   const versioned = new Map<string, VaultEntry>();
 
@@ -294,10 +295,25 @@ export function applyEnvImport(vault: VaultData, text: string, opts: EnvImportOp
     return e;
   };
 
+  const hasProject = (e: VaultEntry) => !!project && (e.projects || []).some(p => p.toLocaleLowerCase() === project.toLocaleLowerCase());
+  const linked = new Set<string>();
+
   for (const item of plan.items) {
     if (item.action === 'skip') { result.skipped++; continue; }
-    if (item.action === 'same') { result.same++; continue; }
     const r = byLine.get(item.line)!;
+    if (item.action === 'same') {
+      // Mismo valor: no hace falta versión nueva, pero la ficha entra en el proyecto elegido (si no, su .env
+      // la omitiría) y una credencial visible que ahora se clasifica como secreta pasa a oculta.
+      result.same++;
+      const e = versioned.get(item.target) || current(vault, item.target);
+      if (!e) continue;
+      const field = (e.customFields || []).find(f => (f.env || f.name) === r.pair.name && sameEnv(f.environment, r.environment));
+      let changed = false;
+      if (field && field.type === 'text' && r.cls.type === 'hidden') { field.type = 'hidden'; changed = true; }
+      if (project && !hasProject(e)) { e.projects = sanitizeProjects([...(e.projects || []), project]); changed = true; }
+      if (changed) { e.updatedAt = deps.now(); linked.add(e.id); }
+      continue;
+    }
     const ficha = fichaFor(item.target);
     if (!ficha) { result.skipped++; continue; }
     if (r.pair.value.length > MAX_FIELD_VALUE_LENGTH) { result.skipped++; continue; }
@@ -305,6 +321,8 @@ export function applyEnvImport(vault: VaultData, text: string, opts: EnvImportOp
     const existing = fields.find(f => (f.env || f.name) === r.pair.name && sameEnv(f.environment, r.environment));
     if (existing) {
       existing.value = r.pair.value;
+      // Un valor que ahora lleva credenciales (p. ej. una URL con contraseña) no se queda en un campo visible.
+      if (existing.type === 'text' && r.cls.type === 'hidden') existing.type = 'hidden';
       result.updated++;
     } else {
       if (fields.length >= MAX_CUSTOM_FIELDS) { result.skipped++; continue; }
@@ -313,7 +331,7 @@ export function applyEnvImport(vault: VaultData, text: string, opts: EnvImportOp
       fields.push(f);
       result.added++;
     }
-    if (project && !(ficha.projects || []).some(p => p.toLocaleLowerCase() === project.toLocaleLowerCase())) {
+    if (project && !hasProject(ficha)) {
       ficha.projects = sanitizeProjects([...(ficha.projects || []), project]);
     }
     ficha.updatedAt = deps.now();
@@ -331,5 +349,6 @@ export function applyEnvImport(vault: VaultData, text: string, opts: EnvImportOp
     }
   }
   result.fichas.push(...result.created);
+  result.linked = [...linked].filter(id => !result.fichas.includes(id)).length;
   return result;
 }

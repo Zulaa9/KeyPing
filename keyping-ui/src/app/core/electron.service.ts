@@ -227,7 +227,7 @@ export type EnvImportItem = {
   serviceId: string | null; environment: string; target: string; targetLabel: string; action: 'add' | 'update' | 'same' | 'skip';
 };
 export type EnvImportPlan = { items: EnvImportItem[]; newFichas: string[]; empty: number };
-export type EnvImportResult = { added: number; updated: number; same: number; skipped: number; created: string[]; fichas: string[] };
+export type EnvImportResult = { added: number; updated: number; same: number; skipped: number; linked?: number; created: string[]; fichas: string[] };
 
 @Injectable({ providedIn: 'root' })
 export class ElectronService {

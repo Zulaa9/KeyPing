@@ -206,7 +206,8 @@ export function parseEnvText(text: string): EnvPair[] {
       }
       if (end < 0) { i = startLine; value = rest.slice(1); }
       else value = body.slice(0, end);
-      if (q === '"') value = value.replace(/\\n/g, '\n').replace(/\\r/g, '\r').replace(/\\t/g, '\t');
+      // Como dotenv: dentro de comillas dobles solo se deshacen \n y \r (un \t se queda tal cual).
+      if (q === '"') value = value.replace(/\\n/g, '\n').replace(/\\r/g, '\r');
       out.push({ name, value, line: startLine + 1 });
       continue;
     }

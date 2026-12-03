@@ -288,3 +288,30 @@ test('migración 2.0 → 2.1: copia .bak-2 idéntica antes de escribir; la .bak-
     assert.ok(existsSync(file.legacyBackupPath(2)));
   });
 });
+
+test('importar .env: \\t literal, proyecto en fichas sin cambios y paso a oculto (revisión del PR)', async () => {
+  // \t dentro de comillas dobles se queda tal cual, como en dotenv y util.parseEnv.
+  const [p] = parseEnvText('TOKEN="abc\\tdef"');
+  assert.equal(p.value, 'abc\\tdef');
+
+  const m = memoryOps();
+  await m.ops.envImport('WHATSAPP_TOKEN=EAAGficticio000\nDATABASE_URL=postgres://localhost/db', { project: 'A' });
+  const before = (await m.ops.entries()).length;
+
+  // Mismo valor importado para otro proyecto: la ficha entra en B sin versión nueva y su .env la incluye.
+  const r = await m.ops.envImport('WHATSAPP_TOKEN=EAAGficticio000', { project: 'B' });
+  assert.equal(r.same, 1);
+  assert.equal(r.linked, 1);
+  assert.equal((await m.ops.entries()).length, before, 'sin versión nueva');
+  const metaB = (await m.ops.entries()).find(e => e.active !== false && e.label === 'Meta')!;
+  assert.deepEqual(metaB.projects, ['A', 'B']);
+  assert.deepEqual(collectEnvLines(await m.ops.entries(), { project: 'B' }).map(l => l.name), ['WHATSAPP_TOKEN']);
+
+  // Una URL visible que pasa a llevar contraseña se guarda oculta y no sale hacia la interfaz.
+  const db0 = (await m.ops.entries()).find(e => e.active !== false && (e.customFields || []).some(f => f.env === 'DATABASE_URL'))!;
+  assert.equal(db0.customFields!.find(f => f.env === 'DATABASE_URL')!.type, 'text');
+  await m.ops.envImport('DATABASE_URL=postgres://u:ficticia@localhost/db', { project: 'A' });
+  const db1 = (await m.ops.entries()).find(e => e.active !== false && (e.customFields || []).some(f => f.env === 'DATABASE_URL'))!;
+  assert.equal(db1.customFields!.find(f => f.env === 'DATABASE_URL')!.type, 'hidden');
+  assert.equal(JSON.stringify(toPublic(db1)).includes('ficticia@'), false);
+});

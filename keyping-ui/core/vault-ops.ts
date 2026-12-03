@@ -370,7 +370,7 @@ export class VaultOps {
       const vault = await this.deps.load();
       const hash = await this.deps.hasher();
       const res = applyEnvImport(vault, text, opts, { uuid: () => this.deps.uuid(), now: () => this.now(), hash });
-      if (res.added || res.updated) {
+      if (res.added || res.updated || res.linked) {
         const limit = await this.deps.historyLimit();
         for (const id of res.fichas) enforceHistoryLimit(vault, id, limit);
         vault.schemaVersion = SCHEMA_VERSION;
