@@ -205,6 +205,28 @@ function credentialExtras(raw: any, strictUrls: boolean): Partial<CustomField> {
 }
 
 /** Proyectos: como las etiquetas (sin repetir sin distinguir mayúsculas), máx. 20 de 48 caracteres. */
+/** Cambios de datos de una credencial que no tocan su valor (2.1, conexión con Claude). null quita. */
+export type CredentialMetaPatch = { name?: string; role?: string | null; env?: string | null; environment?: string | null };
+
+/** Aplica el cambio a una copia de la credencial. Lanza invalid-field-name o invalid-env-name. */
+export function patchCredentialMeta(field: CustomField, patch: CredentialMetaPatch): CustomField {
+  const next: CustomField = { ...field };
+  if (patch.name !== undefined) {
+    const name = optText(patch.name, MAX_FIELD_NAME_LENGTH)?.trim();
+    if (!name) throw new Error('invalid-field-name');
+    next.name = name;
+  }
+  for (const key of ['role', 'env', 'environment'] as const) {
+    const v = patch[key];
+    if (v === undefined) continue;
+    if (v === null || v === '') { delete next[key]; continue; }
+    const extras = credentialExtras({ [key]: v }, true);
+    if (extras[key] === undefined) throw new Error(key === 'env' ? 'invalid-env-name' : `invalid-${key}`);
+    (next as any)[key] = extras[key];
+  }
+  return next;
+}
+
 export function sanitizeProjects(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   const seen = new Map<string, string>();

@@ -28,6 +28,8 @@ import {
   newestForChain,
   sanitizeMeta,
   sanitizeCustomFields,
+  patchCredentialMeta,
+  type CredentialMetaPatch,
   sanitizeTemplates,
   entryKind,
   isPasswordEntry,
@@ -337,6 +339,24 @@ export class VaultOps {
       vault.schemaVersion = SCHEMA_VERSION;
       await this.deps.save(vault);
       return res;
+    });
+  }
+
+  /** Cambia nombre, papel, variable o entorno de una credencial sin tocar su valor (no crea versión). */
+  async updateCredentialMeta(entryId: string, fieldId: string, patch: CredentialMetaPatch): Promise<VaultEntry> {
+    return this.deps.lock(async () => {
+      const vault = await this.deps.load();
+      const idx = buildIndexes(vault.entries);
+      const found = idx.byId.get(entryId);
+      if (!found) throw new Error('Entry not found');
+      const entry = found.active === false ? newestForChain(found, idx) : found;
+      const i = (entry.customFields || []).findIndex(f => f.id === fieldId);
+      if (i < 0) throw new Error('Field not found');
+      entry.customFields![i] = patchCredentialMeta(entry.customFields![i], patch);
+      entry.updatedAt = this.now();
+      vault.schemaVersion = SCHEMA_VERSION;
+      await this.deps.save(vault);
+      return entry;
     });
   }
 
