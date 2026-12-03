@@ -5,6 +5,7 @@ import { ElectronService, PasswordMeta } from '../../core/electron.service';
 import { I18nService } from '../../core/i18n.service';
 import pkg from '../../../../package.json';
 import { RouterLink } from '@angular/router';
+import { effectiveExpiry } from '../../../../core/expiry';
 import { daysLeft, expiryState } from '../passwords/vault-view';
 
 type ActivityItem = { label: string; status: string; time: string };
@@ -97,7 +98,7 @@ export class DashboardComponent implements OnInit {
     const now = Date.now();
     this.expiring = all
       .filter(m => expiryState(m, now) !== null)
-      .sort((a, b) => (a.expiresAt || 0) - (b.expiresAt || 0))
+      .sort((a, b) => (effectiveExpiry(a) || 0) - (effectiveExpiry(b) || 0))
       .map(m => {
         const d = daysLeft(m, now)!;
         const text = d < 0 ? this.i18nSvc.translate('expiry.expiredAgo', { days: -d }) : d === 0 ? this.i18nSvc.translate('expiry.today') : this.i18nSvc.translate('expiry.inDays', { days: d });

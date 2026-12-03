@@ -1,8 +1,8 @@
 import { Component, OnInit, ViewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { NgFor, NgIf } from '@angular/common';
+import { NgFor, NgIf, NgTemplateOutlet } from '@angular/common';
 import { ActivatedRoute, Router } from '@angular/router';
-import { ElectronService, EntryKind, EntryTemplate, PasswordMeta } from '../../core/electron.service';
+import { CredentialRole, ElectronService, EntryKind, EntryTemplate, PasswordMeta } from '../../core/electron.service';
 import { PasswordCountService } from '../../core/password-count.service';
 import { TranslatePipe } from '../../core/translate.pipe';
 import { I18nService } from '../../core/i18n.service';
@@ -10,17 +10,28 @@ import { resolveEntryIcon } from '../../core/icons/service-icon.resolver';
 import { EntryFormComponent, KINDS } from '../../components/entry-form/entry-form';
 import { EntryFormModel, emptyForm, patchFromForm, validateEntryForm } from '../../components/entry-form/entry-form.model';
 import { VaultSuggestions, collectSuggestions } from '../../core/vault-suggestions';
-import { BUILT_IN_TEMPLATES, BuiltInTemplate } from '../../../../core/templates';
+import { BUILT_IN_TEMPLATES, BuiltInTemplate, SERVICE_TEMPLATES } from '../../../../core/templates';
 import { MAX_ATTACHMENT_BYTES, fileToBase64, formatBytes } from '../../core/attachments';
 
-type TemplateCard = { id: string; name: string; kind: EntryKind; builtIn: boolean; fields: { name: string; type: 'text' | 'url' | 'hidden' }[]; env?: boolean };
+type TemplateCard = {
+  id: string;
+  name: string;
+  kind: EntryKind;
+  builtIn: boolean;
+  fields: { name: string; type: 'text' | 'url' | 'hidden'; role?: CredentialRole; env?: string }[];
+  env?: boolean;
+  /** 2.1: plantilla de ficha de servicio (con nombre de marca y enlace de acceso). */
+  service?: boolean;
+  label?: string;
+  loginUrl?: string;
+};
 type QueuedFile = { file: File; error?: string };
 
 /** Alta de un elemento: plantilla → formulario → adjuntos (se suben tras crear la entrada). */
 @Component({
   selector: 'app-add-password',
   standalone: true,
-  imports: [FormsModule, NgIf, NgFor, TranslatePipe, EntryFormComponent],
+  imports: [FormsModule, NgIf, NgFor, NgTemplateOutlet, TranslatePipe, EntryFormComponent],
   templateUrl: './add-password.html',
   styleUrls: ['./add-password.scss']
 })
@@ -30,6 +41,8 @@ export class AddPasswordComponent implements OnInit {
   model: EntryFormModel = emptyForm();
   suggestions: VaultSuggestions = { folders: [], tags: [], usernames: [], emails: [], fieldNames: [] };
   templates: TemplateCard[] = [];
+  get generalTemplates(): TemplateCard[] { return this.templates.filter(t => !t.service); }
+  get serviceTemplates(): TemplateCard[] { return this.templates.filter(t => t.service); }
   selectedTemplate = 'builtin:login';
   queued: QueuedFile[] = [];
   saving = false;
@@ -54,6 +67,7 @@ export class AddPasswordComponent implements OnInit {
     const q = this.route.snapshot.queryParamMap;
     const kind = q.get('kind') as EntryKind | null;
     const folder = q.get('folder');
+    const project = q.get('project');
     try {
       const [entries, folders, userTemplates] = await Promise.all([
         this.es.listPasswords().catch(() => [] as PasswordMeta[]),
@@ -63,26 +77,31 @@ export class AddPasswordComponent implements OnInit {
       this.suggestions = collectSuggestions(entries, folders);
       this.templates = [
         ...BUILT_IN_TEMPLATES.map(b => this.builtInCard(b)),
-        ...userTemplates.map(u => ({ id: u.id, name: u.name, kind: u.kind, builtIn: false, fields: u.fields }))
+        ...userTemplates.map(u => ({ id: u.id, name: u.name, kind: u.kind, builtIn: false, fields: u.fields, service: u.kind === 'service' })),
+        ...SERVICE_TEMPLATES.map(b => this.builtInCard(b))
       ];
     } catch {
-      this.templates = BUILT_IN_TEMPLATES.map(b => this.builtInCard(b));
+      this.templates = [...BUILT_IN_TEMPLATES, ...SERVICE_TEMPLATES].map(b => this.builtInCard(b));
     }
     if (kind && KINDS.includes(kind)) {
       const match = this.templates.find(t => t.builtIn && t.kind === kind && t.id !== 'builtin:server' && t.id !== 'builtin:database' && t.id !== 'builtin:client');
       if (match) this.applyTemplate(match);
     }
     if (folder) this.model.folder = folder;
+    if (project) this.model.projects = [project];
   }
 
   private builtInCard(b: BuiltInTemplate): TemplateCard {
     return {
       id: b.id,
-      name: this.t(b.nameKey),
+      name: b.label ?? this.t(b.nameKey),
       kind: b.kind,
       builtIn: true,
       env: b.env,
-      fields: b.fields.map(f => ({ name: this.t(f.nameKey), type: f.type }))
+      service: b.service,
+      label: b.label,
+      loginUrl: b.loginUrl,
+      fields: b.fields.map(f => ({ name: f.name ?? this.t(f.nameKey || ''), type: f.type, role: f.role, env: f.env }))
     };
   }
 
@@ -93,8 +112,16 @@ export class AddPasswordComponent implements OnInit {
     const userFields = keep.customFields.filter(f => f.value);
     const tplFields = tpl.fields
       .filter(f => !userFields.some(u => u.name.toLowerCase() === f.name.toLowerCase()))
-      .map(f => ({ name: f.name, type: f.type, value: '' }));
-    this.model = { ...keep, kind: tpl.kind, customFields: [...userFields, ...tplFields], templateId: tpl.id.startsWith('builtin:') ? '' : tpl.id };
+      .map(f => ({ name: f.name, type: f.type, value: '', role: (f.role || '') as CredentialRole | '', env: f.env || '' }));
+    this.model = {
+      ...keep,
+      kind: tpl.kind,
+      customFields: [...userFields, ...tplFields],
+      // Las fichas de servicio del catálogo recuerdan su plantilla: así el importador de .env las encuentra.
+      templateId: tpl.id.startsWith('builtin:svc-') || !tpl.id.startsWith('builtin:') ? tpl.id : ''
+    };
+    if (tpl.label && !keep.label.trim()) this.model.label = tpl.label;
+    if (tpl.loginUrl && !keep.loginUrl.trim()) this.model.loginUrl = tpl.loginUrl;
   }
 
   async deleteTemplate(tpl: TemplateCard, ev: Event): Promise<void> {
@@ -120,9 +147,11 @@ export class AddPasswordComponent implements OnInit {
     const saved = await this.es.saveTemplate({
       name,
       kind: this.model.kind,
-      fields: this.model.customFields.filter(f => f.name.trim()).map(f => ({ name: f.name.trim(), type: f.type }))
+      fields: this.model.customFields.filter(f => f.name.trim()).map(f => ({
+        name: f.name.trim(), type: f.type, ...(f.role ? { role: f.role } : {}), ...(f.env?.trim() ? { env: f.env.trim() } : {})
+      }))
     });
-    this.templates = [...this.templates, { id: saved.id, name: saved.name, kind: saved.kind, builtIn: false, fields: saved.fields }];
+    this.templates = [...this.templates, { id: saved.id, name: saved.name, kind: saved.kind, builtIn: false, fields: saved.fields, service: saved.kind === 'service' }];
     this.selectedTemplate = saved.id;
     this.templateSaved = true;
     setTimeout(() => (this.templateSaved = false), 2500);
@@ -194,6 +223,7 @@ export class AddPasswordComponent implements OnInit {
         detectedService: icon.serviceId,
         expiresAt: patch.expiresAt ?? undefined,
         envName: patch.envName ?? undefined,
+        environment: patch.environment ?? undefined,
         templateId: patch.templateId ?? undefined
       });
     } catch (e) {

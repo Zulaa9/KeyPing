@@ -19,7 +19,7 @@ import { TranslatePipe } from '../../core/translate.pipe';
       [options]="available"
       [clearOnSelect]="true"
       [placeholder]="placeholder || ('tags.placeholder' | t)"
-      [ariaLabel]="'tags.label' | t"
+      [ariaLabel]="ariaLabel || ('tags.label' | t)"
       createLabelKey="tags.create"
       (picked)="add($event)"
     ></kp-combobox>
@@ -36,6 +36,7 @@ export class TagInputComponent {
   @Input() value: string[] = [];
   @Input() suggestions: string[] = [];
   @Input() placeholder = '';
+  @Input() ariaLabel = '';
   @Output() valueChange = new EventEmitter<string[]>();
 
   get available(): string[] {
