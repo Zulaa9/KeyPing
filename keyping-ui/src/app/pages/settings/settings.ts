@@ -1,7 +1,7 @@
 import { Component, OnDestroy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { NgIf, NgFor, NgClass, NgStyle } from '@angular/common';
-import { ElectronService, VaultImportEntry, VaultIntegrityReport } from '../../core/electron.service';
+import { ElectronService, VaultImportEntry, VaultIntegrityReport, McpStatus } from '../../core/electron.service';
 import { ActivatedRoute } from '@angular/router';
 import { MasterLockService } from '../../core/master-lock.service';
 import { PasswordCountService } from '../../core/password-count.service';
@@ -101,6 +101,57 @@ export class SettingsComponent implements OnInit, OnDestroy {
     private route: ActivatedRoute
   ) {}
 
+  // ---- Conexión con Claude (MCP de estructura, 2.1) ----
+  mcp: McpStatus | null = null;
+  mcpBusy = false;
+  mcpCopied = false;
+
+  private async loadMcp(): Promise<void> {
+    try {
+      this.mcp = await this.es.mcpStatus(this.i18n.currentLanguage);
+    } catch {
+      this.mcp = null;
+    }
+  }
+
+  async onToggleMcp(enabled: boolean): Promise<void> {
+    if (this.mcpBusy) return;
+    this.mcpBusy = true;
+    this.mcpCopied = false;
+    try {
+      this.mcp = await this.es.mcpSet(enabled, this.i18n.currentLanguage);
+    } catch {
+      await this.loadMcp();
+    } finally {
+      this.mcpBusy = false;
+    }
+  }
+
+  mcpDesktopConfig(): string {
+    if (!this.mcp) return '';
+    const { command, args, env } = this.mcp.config;
+    const server = env && Object.keys(env).length ? { command, args, env } : { command, args };
+    return JSON.stringify({ mcpServers: { keyping: server } }, null, 2);
+  }
+
+  mcpCodeCommand(): string {
+    if (!this.mcp) return '';
+    const q = (v: string) => `"${v.replace(/"/g, '\\"')}"`;
+    const c = this.mcp.config;
+    const env = Object.entries(c.env || {}).map(([k, v]) => ` --env ${k}=${v}`).join('');
+    return `claude mcp add keyping --scope user${env} -- ${q(c.command)} ${c.args.map(q).join(' ')}`;
+  }
+
+  async copyMcp(kind: 'desktop' | 'code'): Promise<void> {
+    // Solo rutas de la app, ningún secreto: se copia sin borrado automático.
+    try {
+      await navigator.clipboard.writeText(kind === 'desktop' ? this.mcpDesktopConfig() : this.mcpCodeCommand());
+      this.mcpCopied = true;
+    } catch {
+      this.mcpCopied = false;
+    }
+  }
+
   integrity: VaultIntegrityReport | null = null;
   integrityBusy = false;
   integrityFailed = false;
@@ -150,9 +201,10 @@ export class SettingsComponent implements OnInit, OnDestroy {
       this.updatePreferences = preferences;
     });
     void this.loadHistorySettings();
+    void this.loadMcp();
     void this.runIntegrityCheck();
     const fragment = this.route.snapshot.fragment;
-    if (fragment === 'integrity' || fragment === 'import') {
+    if (fragment === 'integrity' || fragment === 'import' || fragment === 'claude') {
       setTimeout(() => document.getElementById(fragment)?.scrollIntoView({ block: 'start' }), 0);
     }
     void this.updates.initialize();

@@ -820,5 +820,19 @@
   "envImport.done": "Hecho: {{added}} credenciales nuevas, {{updated}} actualizadas (la versión anterior queda en el historial) y {{created}} fichas creadas.",
   "envImport.error.empty": "No se ha encontrado ninguna variable con valor.",
   "envImport.error.tooLarge": "El archivo es demasiado grande (máx. 512 KB).",
-  "envImport.error.generic": "No se ha podido leer o guardar el .env."
+  "envImport.error.generic": "No se ha podido leer o guardar el .env.",
+  "settings.mcp.eyebrow": "Claude (MCP)",
+  "settings.mcp.title": "Conexión con Claude",
+  "settings.mcp.intro": "Deja que Claude vea cómo tienes ordenada la bóveda y te ayude a ordenarla: juntar elementos sueltos en fichas, asignar proyectos, mover carpetas o poner nombres de variables.",
+  "settings.mcp.sees": "Ve nombres de fichas, carpetas, proyectos, entornos, nombres de variables .env y caducidades.",
+  "settings.mcp.never": "Nunca ve un valor: ni contraseñas, ni claves, ni campos, ni usuarios o correos. Los valores se añaden en KeyPing (por ejemplo con «Importar .env»).",
+  "settings.mcp.approve": "Cada cambio que pida Claude te lo pregunta KeyPing antes de guardarlo.",
+  "settings.mcp.local": "Funciona solo en este equipo, sin conexión a internet, y solo con KeyPing abierto y desbloqueado.",
+  "settings.mcp.toggle": "Permitir que Claude vea y ordene la estructura de la bóveda",
+  "settings.mcp.error": "No se ha podido activar la conexión",
+  "settings.mcp.howto": "Añade KeyPing a Claude: pega esta configuración en la de Claude Desktop (Ajustes › Desarrollador › Editar configuración) o copia el comando para Claude Code. Después reinicia Claude.",
+  "settings.mcp.copyDesktop": "Copiar para Claude Desktop",
+  "settings.mcp.copyCode": "Copiar comando de Claude Code",
+  "settings.mcp.copied": "Copiado. No contiene ningún secreto.",
+  "settings.mcp.storeNote": "Si mueves o actualizas KeyPing a otra carpeta, vuelve a copiar la configuración."
 }

@@ -29,6 +29,7 @@
     "build:mobile-sim": "ng build keyping-mobile --configuration sim",
     "android:apk": "npm run build:mobile && cd android && ./gradlew assembleDebug",
     "android:release": "node scripts/android-release.mjs",
+    "test:desktop-e2e": "npm run build:angular && npm run electron:build && node e2e/desktop/v21-flow.cjs && node e2e/desktop/v21-mcp-flow.cjs",
     "test:mobile-e2e": "npm run build:mobile-sim && node e2e/mobile/mobile-flow.cjs && node e2e/mobile/mobile-v2-flow.cjs && node e2e/mobile/mobile-v21-flow.cjs",
     "test:core": "npm run electron:build && tsc -p core/tsconfig.json && node --test \"dist-core-tests/core/tests/**/*.test.js\"",
     "watch": "ng build --watch --configuration development",

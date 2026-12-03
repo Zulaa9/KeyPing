@@ -169,6 +169,7 @@ export class PasswordsComponent implements OnInit, OnDestroy {
   demoEntries: PasswordMeta[] = this.buildDemoEntries();
 
   private lockSub?: Subscription;
+  private vaultChangedUnsub?: () => void;
 
   constructor(
     private es: ElectronService,
@@ -196,6 +197,8 @@ export class PasswordsComponent implements OnInit, OnDestroy {
       }
     });
     this.recentIds = loadRecent();
+    // Cambios aprobados desde la conexión con Claude: se recarga la lista.
+    this.vaultChangedUnsub = this.es.onVaultChanged(() => void this.loadEntries());
     await this.loadEntries();
     const q = this.route.snapshot.queryParamMap;
     const v = q.get('view');
@@ -210,6 +213,7 @@ export class PasswordsComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     this.lockSub?.unsubscribe();
+    this.vaultChangedUnsub?.();
     clearInterval(this.copyTimer);
   }
 

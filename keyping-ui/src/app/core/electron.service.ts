@@ -211,7 +211,13 @@ type KeypingApi = {
   mergeIntoService?(ids: string[], opts: { label?: string; projects?: string[] }): Promise<{ entry: PasswordMeta; merged: number; fields: number; attachments: number }>;
   envImportPreview?(text: string, opts: EnvImportOptions): Promise<EnvImportPlan>;
   envImportApply?(text: string, opts: EnvImportOptions): Promise<EnvImportResult>;
+  onVaultChanged?(listener: () => void): () => void;
+  mcpStatus?(lang?: string): Promise<McpStatus>;
+  mcpSet?(enabled: boolean, lang?: string): Promise<McpStatus>;
 };
+
+/** Conexión con Claude (MCP de estructura, 2.1). */
+export type McpStatus = { enabled: boolean; running: boolean; error?: string; config: { command: string; args: string[]; env: Record<string, string> } };
 
 /** Ámbito del .env: carpeta, o proyecto y entorno (2.1). */
 export type EnvScope = { folder?: string; project?: string; environment?: string };
@@ -448,5 +454,18 @@ export class ElectronService {
     const api = this.need();
     if (!api.envImportApply) throw new Error('not-supported');
     return api.envImportApply(text, opts);
+  }
+  mcpStatus(lang?: string): Promise<McpStatus | null> {
+    const api = this.need();
+    return api.mcpStatus ? api.mcpStatus(lang) : Promise.resolve(null);
+  }
+  mcpSet(enabled: boolean, lang?: string): Promise<McpStatus> {
+    const api = this.need();
+    if (!api.mcpSet) throw new Error('not-supported');
+    return api.mcpSet(enabled, lang);
+  }
+  /** Avisa cuando la bóveda cambia desde fuera de la ventana (Claude, con permiso). */
+  onVaultChanged(listener: () => void): () => void {
+    return this.api?.onVaultChanged?.(listener) ?? (() => {});
   }
 }
