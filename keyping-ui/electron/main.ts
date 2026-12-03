@@ -1,4 +1,6 @@
 // Punto de entrada del proceso principal (Electron).
+import type { EnvScope } from '../core/env-export';
+import type { EnvImportOptions } from '../core/service-ops';
 import {
   app,
   BrowserWindow,
@@ -53,6 +55,9 @@ import {
   removeAttachment,
   getAttachmentUsage,
   getEnvBlock,
+  mergeEntriesIntoService,
+  getEnvImportPlan,
+  importEnvText,
 } from './vault';
 import type { ImportExtras } from '../core/vault-ops';
 import { ATTACHMENT_PREVIEW_MIME, metaFrom, publicFields, toPublic } from '../core/public-entry';
@@ -970,29 +975,79 @@ async function verifyMasterForEnv(password: unknown): Promise<void> {
   key.fill(0);
 }
 
+// Ámbito del .env: carpeta (texto, como en la 2.0) o { project, environment } (2.1).
+function envScopeArg(value: unknown): EnvScope | string {
+  if (typeof value === 'string') return strArg(value);
+  if (!value || typeof value !== 'object') throw new Error('invalid-argument');
+  const v = value as Record<string, unknown>;
+  const out: EnvScope = {};
+  if (v['project'] !== undefined) out.project = strArg(v['project'], 64);
+  if (v['folder'] !== undefined) out.folder = strArg(v['folder']);
+  if (v['environment'] !== undefined) out.environment = strArg(v['environment'], 64);
+  return out;
+}
+
+function envHeader(scope: EnvScope | string): string {
+  if (typeof scope === 'string') return `KeyPing · ${scope || '/'}`;
+  if (scope.project) return `KeyPing · ${scope.project}${scope.environment ? ` · ${scope.environment}` : ''}`;
+  return `KeyPing · ${scope.folder || '/'}`;
+}
+
 // Resumen sin valores: qué variables saldrían (para mostrarlo antes de pedir la contraseña).
-handle('keyping:env:preview', async (folder: unknown) => {
-  const block = await getEnvBlock(strArg(folder));
+handle('keyping:env:preview', async (scope: unknown) => {
+  const block = await getEnvBlock(envScopeArg(scope));
   return { names: block.names, duplicates: block.duplicates, skipped: block.skipped };
 }, { unlocked: true });
 
-handle('keyping:env:copy', async (folder: unknown, password: unknown) => {
+handle('keyping:env:copy', async (scope: unknown, password: unknown) => {
   await verifyMasterForEnv(password);
-  const block = await getEnvBlock(strArg(folder), `KeyPing · ${strArg(folder) || '/'}`);
+  const s = envScopeArg(scope);
+  const block = await getEnvBlock(s, envHeader(s));
   if (!block.count) return { count: 0 };
   await copySensitiveText(block.text);
   return { count: block.count, duplicates: block.duplicates };
 }, { unlocked: true });
 
-handle('keyping:env:save', async (folder: unknown, password: unknown) => {
+handle('keyping:env:save', async (scope: unknown, password: unknown) => {
   await verifyMasterForEnv(password);
-  const block = await getEnvBlock(strArg(folder), `KeyPing · ${strArg(folder) || '/'}`);
+  const s = envScopeArg(scope);
+  const block = await getEnvBlock(s, envHeader(s));
   if (!block.count || !win) return { count: 0, saved: false };
   const res = await dialog.showSaveDialog(win, { defaultPath: '.env', showHiddenFiles: true } as any);
   if (res.canceled || !res.filePath) return { count: block.count, saved: false };
   await fs.promises.writeFile(res.filePath, block.text, { mode: 0o600 });
   return { count: block.count, saved: true, duplicates: block.duplicates };
 }, { unlocked: true });
+
+// 2.1: juntar entradas en una ficha de servicio (con copia de la bóveda antes).
+handle('keyping:service:merge', (ids: unknown, opts: unknown) => {
+  if (!Array.isArray(ids) || ids.length < 2 || ids.length > 200) throw new Error('invalid-argument');
+  const o = opts && typeof opts === 'object' ? opts as Record<string, unknown> : {};
+  const projects = Array.isArray(o['projects']) ? o['projects'].slice(0, 20).map(p => strArg(p, 64)) : undefined;
+  return mergeEntriesIntoService(ids.map(asId), { label: o['label'] === undefined ? undefined : strArg(o['label'], 512), projects });
+}, { unlocked: true });
+
+// 2.1: importar un .env. El plan no lleva valores; el texto se lee de nuevo al aplicar.
+const MAX_ENV_TEXT = 512 * 1024;
+function envImportOpts(value: unknown): EnvImportOptions {
+  const o = value && typeof value === 'object' ? value as Record<string, unknown> : {};
+  const out: EnvImportOptions = {};
+  if (o['project'] !== undefined) out.project = strArg(o['project'], 64);
+  if (o['environment'] !== undefined) out.environment = strArg(o['environment'], 64);
+  if (o['targets'] && typeof o['targets'] === 'object') {
+    const targets: Record<number, string> = {};
+    for (const [line, target] of Object.entries(o['targets'] as Record<string, unknown>).slice(0, 2000)) {
+      const n = Number(line);
+      if (Number.isInteger(n) && n > 0) targets[n] = strArg(target, 160);
+    }
+    out.targets = targets;
+  }
+  return out;
+}
+handle('keyping:envImport:preview', (text: unknown, opts: unknown) =>
+  getEnvImportPlan(strArg(text, MAX_ENV_TEXT), envImportOpts(opts)), { unlocked: true });
+handle('keyping:envImport:apply', (text: unknown, opts: unknown) =>
+  importEnvText(strArg(text, MAX_ENV_TEXT), envImportOpts(opts)), { unlocked: true });
 
 handle('window:minimize', () => { win?.minimize(); });
 handle('window:maximize', () => {

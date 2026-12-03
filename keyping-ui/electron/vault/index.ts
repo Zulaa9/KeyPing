@@ -1,10 +1,12 @@
 import { randomUUID } from 'crypto';
-import { loadVault, saveVault, checkVaultIntegrity, vaultFileExists, backupLegacyVault } from './file';
+import { loadVault, saveVault, checkVaultIntegrity, vaultFileExists, backupLegacyVault, backupVaultBeforeMerge } from './file';
 import { withVaultLock } from './fsutil';
 import type { VaultEntry, VaultData } from './types';
 import { encryptVault, decryptVault, loadOrCreateHmacKey, hmacSha256 } from './crypto';
 import { loadSettings, saveSettings, DEFAULT_MAX_HISTORY } from './settings';
 import { VaultOps } from '../../core/vault-ops';
+import type { EnvScope } from '../../core/env-export';
+import type { EnvImportOptions, MergeOptions, MergeResult } from '../../core/service-ops';
 import { HASH_VERSION, SCHEMA_VERSION, mapImportedEntries as coreMapImportedEntries } from '../../core/vault-model';
 import type { ImportExtras, NewAttachment } from '../../core/vault-ops';
 import type { EntryTemplate } from '../../core/types';
@@ -125,7 +127,14 @@ export const getAttachmentData = (entryId: string, attachmentId: string) => ops.
 export const renameAttachment = (entryId: string, attachmentId: string, name: string) => ops.renameAttachment(entryId, attachmentId, name);
 export const removeAttachment = (entryId: string, attachmentId: string) => ops.removeAttachment(entryId, attachmentId);
 export const getAttachmentUsage = () => ops.attachmentUsage();
-export const getEnvBlock = (folder: string, header?: string) => ops.envBlock(folder, header);
+export const getEnvBlock = (scope: EnvScope | string, header?: string) => ops.envBlock(scope, header);
+// 2.1: fichas de servicio
+export async function mergeEntriesIntoService(ids: string[], opts: MergeOptions): Promise<MergeResult> {
+  await backupVaultBeforeMerge();
+  return ops.mergeEntries(ids, opts);
+}
+export const getEnvImportPlan = (text: string, opts: EnvImportOptions) => ops.envImportPlan(text, opts);
+export const importEnvText = (text: string, opts: EnvImportOptions) => ops.envImport(text, opts);
 export const compactVault = (opts?: { keepOnlyCurrent?: boolean; maxHistoryPerEntry?: number }) => ops.compact(opts);
 
 export async function getHistorySettings(): Promise<{ maxHistoryPerEntry: number }> {

@@ -125,9 +125,12 @@ contextBridge.exposeInMainWorld('keyping', {
     ipcRenderer.invoke('keyping:attachment:rename', entryId, attachmentId, name),
   removeAttachment: (entryId: string, attachmentId: string) => ipcRenderer.invoke('keyping:attachment:remove', entryId, attachmentId),
   getAttachmentUsage: () => ipcRenderer.invoke('keyping:attachment:usage'),
-  previewEnv: (folder: string) => ipcRenderer.invoke('keyping:env:preview', folder),
-  copyEnv: (folder: string, password: string) => ipcRenderer.invoke('keyping:env:copy', folder, password),
-  saveEnv: (folder: string, password: string) => ipcRenderer.invoke('keyping:env:save', folder, password),
+  previewEnv: (scope: unknown) => ipcRenderer.invoke('keyping:env:preview', scope),
+  copyEnv: (scope: unknown, password: string) => ipcRenderer.invoke('keyping:env:copy', scope, password),
+  saveEnv: (scope: unknown, password: string) => ipcRenderer.invoke('keyping:env:save', scope, password),
+  mergeIntoService: (ids: string[], opts: unknown) => ipcRenderer.invoke('keyping:service:merge', ids, opts),
+  envImportPreview: (text: string, opts: unknown) => ipcRenderer.invoke('keyping:envImport:preview', text, opts),
+  envImportApply: (text: string, opts: unknown) => ipcRenderer.invoke('keyping:envImport:apply', text, opts),
 
   // Auth: password verified in main process, session key derived there.
   authUnlock: (password: string, legacyCheck?: { salt: string; check: string; iterations: number } | null) =>

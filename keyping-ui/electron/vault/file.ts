@@ -183,6 +183,23 @@ export async function backupLegacyVault(fromSchema = 1): Promise<boolean> {
   return true;
 }
 
+/** Copia byte a byte de la bóveda cifrada antes de una operación grande (p. ej. juntar fichas). Se sobrescribe. */
+export const MERGE_BACKUP_FILE = `${VAULT_FILE}.bak-juntar`;
+
+export async function backupVaultBeforeMerge(): Promise<boolean> {
+  let buf: Buffer;
+  try {
+    buf = await fs.readFile(vaultPath());
+  } catch {
+    return false;
+  }
+  const target = dataFile(MERGE_BACKUP_FILE);
+  await atomicWriteFile(target, buf);
+  const copy = await fs.readFile(target);
+  if (!copy.equals(buf)) throw new Error('backup-mismatch');
+  return true;
+}
+
 export async function resetVault(): Promise<void> {
   const file = vaultPath();
   try { await fs.unlink(file); } catch {}
