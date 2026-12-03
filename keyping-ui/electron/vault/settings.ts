@@ -8,6 +8,8 @@ export const DEFAULT_MAX_HISTORY = 20;
 
 type StoredSettings = {
   maxHistoryPerEntry?: number;
+  /** Conexión con Claude (MCP de estructura). Apagada por defecto. */
+  mcpEnabled?: boolean;
 };
 
 function settingsPath(): string {
@@ -26,10 +28,11 @@ export async function loadSettings(): Promise<Required<StoredSettings>> {
     const raw = await fs.readFile(file, 'utf8');
     const parsed = JSON.parse(raw) as StoredSettings;
     return {
-      maxHistoryPerEntry: clampHistory(parsed.maxHistoryPerEntry ?? DEFAULT_MAX_HISTORY)
+      maxHistoryPerEntry: clampHistory(parsed.maxHistoryPerEntry ?? DEFAULT_MAX_HISTORY),
+      mcpEnabled: parsed.mcpEnabled === true
     };
   } catch {
-    return { maxHistoryPerEntry: DEFAULT_MAX_HISTORY };
+    return { maxHistoryPerEntry: DEFAULT_MAX_HISTORY, mcpEnabled: false };
   }
 }
 
@@ -37,7 +40,8 @@ export async function saveSettings(partial: StoredSettings): Promise<Required<St
   // Guarda ajustes normalizados y devuelve el estado final persistido.
   const current = await loadSettings();
   const next: Required<StoredSettings> = {
-    maxHistoryPerEntry: clampHistory(partial.maxHistoryPerEntry ?? current.maxHistoryPerEntry)
+    maxHistoryPerEntry: clampHistory(partial.maxHistoryPerEntry ?? current.maxHistoryPerEntry),
+    mcpEnabled: typeof partial.mcpEnabled === 'boolean' ? partial.mcpEnabled : current.mcpEnabled
   };
   await atomicWriteFile(settingsPath(), JSON.stringify(next));
   return next;

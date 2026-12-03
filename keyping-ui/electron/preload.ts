@@ -147,6 +147,14 @@ contextBridge.exposeInMainWorld('keyping', {
     ipcRenderer.on('keyping:session:locked', wrapped);
     return () => ipcRenderer.removeListener('keyping:session:locked', wrapped);
   },
+  /** 2.1: la conexión con Claude cambió la bóveda (con permiso de la persona). */
+  onVaultChanged: (listener: () => void): (() => void) => {
+    const wrapped = () => listener();
+    ipcRenderer.on('keyping:vault:changed', wrapped);
+    return () => ipcRenderer.removeListener('keyping:vault:changed', wrapped);
+  },
+  mcpStatus: (lang?: string) => ipcRenderer.invoke('keyping:mcp:status', lang),
+  mcpSet: (enabled: boolean, lang?: string) => ipcRenderer.invoke('keyping:mcp:set', enabled, lang),
   authVerify: (password: string) => ipcRenderer.invoke('keyping:auth:verify', password),
   sessionLock: () => ipcRenderer.invoke('keyping:session:lock'),
 

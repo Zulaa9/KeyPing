@@ -10,7 +10,7 @@ import type { EnvImportOptions, MergeOptions, MergeResult } from '../../core/ser
 import { HASH_VERSION, SCHEMA_VERSION, mapImportedEntries as coreMapImportedEntries } from '../../core/vault-model';
 import type { ImportExtras, NewAttachment } from '../../core/vault-ops';
 import type { EntryTemplate } from '../../core/types';
-import type { EntryMetaInput, ImportEntry } from '../../core/vault-model';
+import type { CredentialMetaPatch, EntryMetaInput, ImportEntry } from '../../core/vault-model';
 import {
   MasterExportPayload,
   assertMasterPayload,
@@ -133,19 +133,30 @@ export async function mergeEntriesIntoService(ids: string[], opts: MergeOptions)
   await backupVaultBeforeMerge();
   return ops.mergeEntries(ids, opts);
 }
+export const updateCredentialMeta = (entryId: string, fieldId: string, patch: CredentialMetaPatch) =>
+  ops.updateCredentialMeta(entryId, fieldId, patch);
 export const getEnvImportPlan = (text: string, opts: EnvImportOptions) => ops.envImportPlan(text, opts);
 export const importEnvText = (text: string, opts: EnvImportOptions) => ops.envImport(text, opts);
 export const compactVault = (opts?: { keepOnlyCurrent?: boolean; maxHistoryPerEntry?: number }) => ops.compact(opts);
 
 export async function getHistorySettings(): Promise<{ maxHistoryPerEntry: number }> {
-  return await loadSettings();
+  return { maxHistoryPerEntry: (await loadSettings()).maxHistoryPerEntry };
+}
+
+/** Conexión con Claude (MCP de estructura): apagada por defecto. */
+export async function getMcpEnabled(): Promise<boolean> {
+  return (await loadSettings()).mcpEnabled;
+}
+
+export async function setMcpEnabled(enabled: boolean): Promise<boolean> {
+  return (await saveSettings({ mcpEnabled: enabled === true })).mcpEnabled;
 }
 
 export async function updateHistorySettings(maxHistoryPerEntry: number): Promise<{ maxHistoryPerEntry: number }> {
   if (typeof maxHistoryPerEntry !== 'number' || !Number.isFinite(maxHistoryPerEntry)) {
     throw new Error('invalid-history-limit');
   }
-  return await saveSettings({ maxHistoryPerEntry });
+  return { maxHistoryPerEntry: (await saveSettings({ maxHistoryPerEntry })).maxHistoryPerEntry };
 }
 
 // ---------------------------------------------------------------------------
