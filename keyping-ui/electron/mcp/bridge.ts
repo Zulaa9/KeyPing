@@ -3,8 +3,12 @@
 // reenvía las llamadas a herramientas. Por stdout solo sale JSON-RPC; los avisos van a stderr.
 import * as net from 'net';
 import { promises as fs } from 'fs';
+import { randomBytes } from 'crypto';
 import { staticMcpResponse, type JsonRpcMessage } from '../../core/structure-mcp';
-import { mcpSocketPath, mcpTokenPath } from './paths';
+import { mcpProof, mcpSocketPath, mcpTokenPath, NONCE_RE, sameProof } from './paths';
+
+// Tope de una línea sin terminar (respuesta de la app o petición de Claude): no se acumula memoria sin fin.
+const MAX_BUFFER = 8 * 1024 * 1024;
 
 const NOT_RUNNING = 'KeyPing is not open, or "Claude connection" is off in KeyPing Settings. Ask the user to open KeyPing, '
   + 'unlock it and turn the connection on.';
@@ -21,16 +25,23 @@ export function runBridge(dataDir: string, input: NodeJS.ReadableStream, output:
     let resolveReady!: (ok: boolean) => void;
     const ready = new Promise<boolean>(r => (resolveReady = r));
     socket.setEncoding('utf8');
+    // El token no se envía nunca: primero la app demuestra que lo conoce (quien haya ocupado el nombre de la
+    // tubería no puede), y solo entonces el puente responde con su propia prueba.
+    let token = '';
+    let challenged = false;
+    const clientNonce = randomBytes(32).toString('hex');
     socket.on('connect', async () => {
       try {
-        const token = (await fs.readFile(mcpTokenPath(dataDir), 'utf8')).trim();
-        socket.write(JSON.stringify({ type: 'auth', token }) + '\n');
+        token = (await fs.readFile(mcpTokenPath(dataDir), 'utf8')).trim();
+        if (!/^[0-9a-f]{64}$/.test(token)) throw new Error('bad token');
+        socket.write(JSON.stringify({ type: 'hello', nonce: clientNonce }) + '\n');
       } catch {
         socket.destroy();
       }
     });
     socket.on('data', (chunk: string) => {
       buf += chunk;
+      if (buf.length > MAX_BUFFER && !buf.includes('\n')) { socket.destroy(); return; }
       let i: number;
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i).trim();
@@ -38,6 +49,14 @@ export function runBridge(dataDir: string, input: NodeJS.ReadableStream, output:
         if (!line) continue;
         let msg: any;
         try { msg = JSON.parse(line); } catch { continue; }
+        if (!authed && !challenged) {
+          challenged = true;
+          const ok = msg?.type === 'challenge' && typeof msg.nonce === 'string' && NONCE_RE.test(msg.nonce)
+            && sameProof(msg.proof, mcpProof(token, 'host', clientNonce, msg.nonce));
+          if (!ok) { resolveReady(false); socket.destroy(); continue; }
+          socket.write(JSON.stringify({ type: 'auth', proof: mcpProof(token, 'client', clientNonce, msg.nonce) }) + '\n');
+          continue;
+        }
         if (!authed) {
           authed = msg?.type === 'auth' && msg.ok === true;
           resolveReady(authed);
@@ -73,6 +92,7 @@ export function runBridge(dataDir: string, input: NodeJS.ReadableStream, output:
   input.setEncoding?.('utf8');
   input.on('data', (chunk: string | Buffer) => {
     buf += chunk.toString();
+    if (buf.length > MAX_BUFFER && !buf.includes('\n')) { buf = ''; return; }
     let i: number;
     while ((i = buf.indexOf('\n')) >= 0) {
       const line = buf.slice(0, i).trim();

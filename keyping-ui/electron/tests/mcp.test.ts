@@ -112,8 +112,60 @@ test('MCP: con la app escuchando, el puente reenvía y nada lleva valores; sin t
     });
     assert.match(answer, /"ok":false/);
     assert.equal(answer.includes('Meta'), false);
+
+    // Con el saludo correcto pero sin conocer el token, la prueba no vale y tampoco hay acceso.
+    const forged = await new Promise<string>(resolve => {
+      const s = net.createConnection(mcpSocketPath(dir));
+      let got = '';
+      let sent = false;
+      s.setEncoding('utf8');
+      s.on('connect', () => s.write(JSON.stringify({ type: 'hello', nonce: 'a'.repeat(64) }) + '\n'));
+      s.on('data', (d: string) => {
+        got += d;
+        if (!sent && got.includes('challenge')) {
+          sent = true;
+          s.write(JSON.stringify({ type: 'auth', proof: 'b'.repeat(64) }) + '\n');
+          s.write(JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'keyping_get_structure' } }) + '\n');
+        }
+      });
+      s.on('close', () => resolve(got));
+    });
+    assert.match(forged, /"type":"challenge"/);
+    assert.match(forged, /"ok":false/);
+    assert.equal(forged.includes('Meta'), false);
+    assert.equal(forged.includes(await fs.readFile(mcpTokenPath(dir), 'utf8')), false, 'el token nunca viaja');
   } finally {
     await host.stop();
   }
   await assert.rejects(fs.stat(mcpTokenPath(dir)), 'al apagar se borra el token');
+});
+
+test('MCP: el puente no entrega nada a un servidor que ocupa la tubería sin conocer el token', async () => {
+  const dir = await tmpDir();
+  const token = 'c'.repeat(64);
+  await fs.writeFile(mcpTokenPath(dir), token);
+  const seen: string[] = [];
+  const fake = net.createServer(s => {
+    s.setEncoding('utf8');
+    s.on('data', (d: string) => {
+      seen.push(d);
+      // Servidor falso: responde al saludo con una prueba inventada y espera recibir algo aprovechable.
+      if (d.includes('hello')) s.write(JSON.stringify({ type: 'challenge', nonce: 'd'.repeat(64), proof: 'e'.repeat(64) }) + '\n');
+    });
+    s.on('error', () => {});
+  });
+  await new Promise<void>(resolve => fake.listen(mcpSocketPath(dir), () => resolve()));
+  try {
+    const c = bridgeClient(dir);
+    c.send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'keyping_get_structure', arguments: {} } });
+    const r = await c.waitFor(1);
+    assert.equal(r.result.isError, true);
+    const all = seen.join('');
+    assert.equal(all.includes(token), false, 'el token no se envía');
+    assert.equal(all.includes('"type":"auth"'), false, 'sin prueba válida del servidor no hay respuesta del puente');
+    assert.equal(all.includes('tools/call'), false, 'la petición no llega al servidor falso');
+    c.close();
+  } finally {
+    await new Promise<void>(resolve => fake.close(() => resolve()));
+  }
 });

@@ -15,6 +15,7 @@ import {
   shell
 } from 'electron';
 import * as fs from 'fs';
+import { Socket as NetSocket } from 'net';
 import * as path from 'path';
 import { pathToFileURL } from 'url';
 import {
@@ -61,7 +62,11 @@ import {
   updateCredentialMeta,
   getMcpEnabled,
   setMcpEnabled,
+  getAllowScreenCapture,
+  setAllowScreenCapture,
 } from './vault';
+import { safeFileName } from '../core/vault-model';
+import { displayText } from '../core/structure-mcp';
 import type { ImportExtras } from '../core/vault-ops';
 import { ATTACHMENT_PREVIEW_MIME, metaFrom, publicFields, toPublic } from '../core/public-entry';
 import { MAX_ATTACHMENT_BYTES } from '../core/vault-ops';
@@ -74,6 +79,7 @@ import {
   promotePendingVault,
   discardPendingVault,
   recoverPendingVault,
+  reencryptBackups,
   VaultUnreadableError,
 } from './vault/file';
 import {
@@ -107,7 +113,15 @@ import type { ChangeRequest, StructureApi } from '../core/structure-mcp';
 // En la app instalada no se permite abrir un puerto de depuración remota: otro programa del
 // equipo podría lanzar KeyPing así y leer la sesión desbloqueada. (Los fuses ya bloquean
 // --inspect y NODE_OPTIONS; este switch es de Chromium y no lo cubre ningún fuse.)
-const DEBUG_SWITCHES = ['remote-debugging-port', 'remote-debugging-pipe', 'remote-debugging-address'];
+// Tampoco se admiten otros interruptores de Chromium que debilitan el aislamiento del renderer o cargan código
+// ajeno (extensiones, lanzadores de procesos, opciones de V8).
+const DEBUG_SWITCHES = [
+  'remote-debugging-port', 'remote-debugging-pipe', 'remote-debugging-address', 'remote-allow-origins',
+  'disable-web-security', 'allow-file-access-from-files', 'allow-running-insecure-content',
+  'load-extension', 'disable-extensions-except', 'js-flags', 'enable-logging', 'log-net-log',
+  'renderer-cmd-prefix', 'gpu-launcher', 'utility-cmd-prefix', 'ppapi-plugin-launcher',
+  'disable-site-isolation-trials', 'ignore-certificate-errors', 'proxy-server', 'proxy-pac-url', 'host-rules'
+];
 if (app.isPackaged && DEBUG_SWITCHES.some(s => app.commandLine.hasSwitch(s))) {
   console.error('[main] remote debugging is not allowed in the packaged app');
   app.exit(1);
@@ -133,6 +147,18 @@ if (!app.isPackaged && process.env.KEYPING_USER_DATA_DIR) {
 // stdio. Este proceso no abre ventanas ni toma el bloqueo de instancia única: solo reenvía al KeyPing abierto
 // por el socket local (los fuses impiden ELECTRON_RUN_AS_NODE, así que no se usa).
 export const MCP_BRIDGE_FLAG = '--keyping-mcp-bridge';
+
+// En Windows, el proceso principal de Electron no recibe un process.stdin de verdad cuando la entrada es una
+// tubería: es un flujo vacío que termina al instante, y el puente se cerraba nada más arrancar. El descriptor 0
+// sí es la tubería que ha abierto Claude, así que se lee directamente.
+function bridgeInput(): NodeJS.ReadableStream {
+  if ((process.stdin as { fd?: number }).fd === 0) return process.stdin;
+  try {
+    return new NetSocket({ fd: 0, readable: true, writable: false });
+  } catch {
+    return fs.createReadStream('', { fd: 0 });
+  }
+}
 const MCP_BRIDGE_MODE = process.argv.includes(MCP_BRIDGE_FLAG);
 if (MCP_BRIDGE_MODE) {
   const flagIndex = process.argv.indexOf('--data-dir');
@@ -141,9 +167,11 @@ if (MCP_BRIDGE_MODE) {
   app.setPath('userData', path.join(app.getPath('temp'), 'keyping-mcp-bridge'));
   app.disableHardwareAcceleration();
   app.dock?.hide();
-  runBridge(vaultDir, process.stdin, process.stdout, app.getVersion());
-  process.stdin.on('end', () => app.exit(0));
-  process.stdin.on('close', () => app.exit(0));
+  const input = bridgeInput();
+  runBridge(vaultDir, input, process.stdout, app.getVersion());
+  input.on('end', () => app.exit(0));
+  input.on('close', () => app.exit(0));
+  input.on('error', () => app.exit(0));
 }
 
 const CLIPBOARD_TTL_MS = 20_000;
@@ -231,9 +259,21 @@ function lockSession(notifyRenderer: boolean): void {
   clearSessionKey();
   pendingImport = null;
   void clipboardSessionManager.clearNowIfOwned();
+  // La conexión con Claude solo existe con la bóveda abierta: al bloquear se cierra el socket y se borra el token.
+  void stopMcp();
   if (notifyRenderer && wasUnlocked && win && !win.isDestroyed()) {
     win.webContents.send('keyping:session:locked');
   }
+}
+
+/**
+ * En la app instalada la ventana no aparece en capturas ni grabaciones de pantalla (Windows y macOS; en Linux
+ * el sistema no lo ofrece), salvo que la persona lo permita en Ajustes. En desarrollo no se aplica.
+ */
+async function applyContentProtection(): Promise<void> {
+  if (!app.isPackaged) return;
+  const allow = await getAllowScreenCapture().catch(() => false);
+  if (win && !win.isDestroyed()) win.setContentProtection(!allow);
 }
 
 function createWindow() {
@@ -282,6 +322,7 @@ function createWindow() {
 
   win = new BrowserWindow(windowOptions);
   autoUpdateService.attachWindow(win);
+  void applyContentProtection();
 
   win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
     if (isMainFrame) {
@@ -343,6 +384,17 @@ function createWindow() {
 // Antes de que exista ninguna sesión: evita que Electron descargue diccionarios ortográficos.
 app.on('session-created', session => disableSpellcheckDownloads(session));
 
+// Igual que el autobloqueo máximo de la interfaz (30 min).
+const MAX_IDLE_SECONDS = 30 * 60;
+
+// Ningún contenido web puede abrir ventanas, incrustar <webview> ni navegar fuera de la app, sea cual sea
+// el webContents (la ventana principal añade después sus propias reglas, más estrictas).
+app.on('web-contents-created', (_event, contents) => {
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-attach-webview', e => e.preventDefault());
+  contents.on('will-navigate', (e, targetUrl) => { if (!isTrustedRendererUrl(targetUrl)) e.preventDefault(); });
+});
+
 const gotSingleInstanceLock = MCP_BRIDGE_MODE ? false : app.requestSingleInstanceLock();
 if (MCP_BRIDGE_MODE) {
   // Nada más: el puente ya está en marcha.
@@ -372,8 +424,28 @@ if (MCP_BRIDGE_MODE) {
     powerMonitor.on('lock-screen', () => lockSession(true));
 
     void autoUpdateService.initialize();
+    // El renderer no necesita red: todo lo que carga son archivos de la app. En la app instalada se corta
+    // cualquier otra petición de la sesión de la ventana (defensa en profundidad: aunque se colara contenido
+    // activo, no podría enviar nada fuera). Las actualizaciones usan su propia sesión y no pasan por aquí.
+    if (app.isPackaged) {
+      session.defaultSession.webRequest.onBeforeRequest((details, callback) => {
+        const url = details.url;
+        const local = url.startsWith('file:') || url.startsWith('data:') || url.startsWith('blob:') || url.startsWith('devtools:');
+        callback({ cancel: !local });
+      });
+    }
+
+    // Respaldo del bloqueo por inactividad del renderer (que depende de que su temporizador siga vivo): si el
+    // equipo lleva sin uso el máximo configurable, el proceso principal bloquea por su cuenta.
+    setInterval(() => {
+      try {
+        if (isUnlocked() && powerMonitor.getSystemIdleTime() >= MAX_IDLE_SECONDS) lockSession(true);
+      } catch { /* no-op */ }
+    }, 30_000).unref();
+
     createWindow();
-    if (await getMcpEnabled().catch(() => false)) await startMcp();
+    // La conexión con Claude no arranca aquí: solo tras desbloquear (finishUnlock), y solo si el ajuste lleva
+    // el sello de la sesión.
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });
@@ -401,6 +473,15 @@ type LegacyCheck = { salt?: unknown; check?: unknown; iterations?: unknown } | n
 
 function validPassword(password: unknown, minLength = 1): password is string {
   return typeof password === 'string' && password.length >= minLength && password.length <= 1024;
+}
+
+// Las comprobaciones de contraseña van de una en una: sin esto, varias peticiones simultáneas pasaban todas
+// la comprobación de espera antes de que la primera registrara su fallo, y el retardo progresivo no contaba.
+let authQueue: Promise<unknown> = Promise.resolve();
+function serialAuth<T>(fn: () => Promise<T>): Promise<T> {
+  const run = authQueue.then(fn, fn);
+  authQueue = run.catch(() => undefined);
+  return run;
 }
 
 function failAttempt(): AuthResult {
@@ -503,12 +584,13 @@ async function finishUnlock(): Promise<AuthResult> {
   sessionUnlocked = true;
   await attempts.reset();
   await runStartupMigrations().catch(err => console.error('[main] startup migration failed', err?.message));
+  if (await getMcpEnabled().catch(() => false)) await startMcp();
   return vaultReadableWarning();
 }
 
 // Verifies the master password in the main process and unlocks the session.
 // Handles first-launch migration from the legacy random-key scheme automatically.
-handle('keyping:auth:unlock', async (password: unknown, legacyCheck?: LegacyCheck): Promise<AuthResult> => {
+handle('keyping:auth:unlock', (password: unknown, legacyCheck?: LegacyCheck): Promise<AuthResult> => serialAuth(async (): Promise<AuthResult> => {
   if (!validPassword(password)) return { ok: false, reason: 'invalid' };
   if (attempts.isCoolingDown()) return { ok: false, reason: 'cooldown', remainingMs: attempts.remainingMs() };
 
@@ -538,7 +620,7 @@ handle('keyping:auth:unlock', async (password: unknown, legacyCheck?: LegacyChec
   // Un aviso de bóveda ilegible pesa más que el de migración sin verificar.
   if (done.ok && !done.warning && migrationWarning) return { ok: true, warning: migrationWarning };
   return done;
-});
+}));
 
 // Initial setup only. Refuses when a vault or legacy key already exists (prevents takeover and
 // prevents creating a new master password over a vault that could no longer be opened).
@@ -628,13 +710,13 @@ handle('keyping:auth:setupFromImport', async (raw: unknown, password: unknown): 
  * Si algo falla antes de guardar kp-auth.json, nada cambia; si falla después, el siguiente
  * desbloqueo con la contraseña nueva completa el cambio (recoverPendingVault).
  */
-handle('keyping:auth:change', async (current: unknown, next: unknown): Promise<AuthResult> => {
+handle('keyping:auth:change', (current: unknown, next: unknown): Promise<AuthResult> => serialAuth(async (): Promise<AuthResult> => {
   if (!validPassword(current) || !validPassword(next, 8)) return { ok: false, reason: 'invalid' };
   if (attempts.isCoolingDown()) return { ok: false, reason: 'cooldown', remainingMs: attempts.remainingMs() };
   const currentKey = await verifyPasswordAndDeriveKey(current);
   if (!currentKey) return failAttempt();
-  currentKey.fill(0);
   await attempts.reset();
+  const mcpWasOn = await getMcpEnabled().catch(() => false);
 
   try {
     await withVaultLock(async () => {
@@ -662,10 +744,21 @@ handle('keyping:auth:change', async (current: unknown, next: unknown): Promise<A
     });
   } catch (err: any) {
     console.error('[main] master password change failed', err?.message);
+    currentKey.fill(0);
     return { ok: false, reason: err instanceof VaultUnreadableError ? 'vault-unreadable' : 'error' };
   }
+  // Las copias de seguridad pasan a la clave nueva, y el sello del ajuste de la conexión con Claude también
+  // (depende de la clave de la sesión, que acaba de cambiar).
+  try {
+    await withVaultLock(() => reencryptBackups(currentKey));
+    if (mcpWasOn) await setMcpEnabled(true);
+  } catch (err: any) {
+    console.error('[main] post-change maintenance failed', err?.message);
+  } finally {
+    currentKey.fill(0);
+  }
   return { ok: true };
-});
+}));
 
 handle('keyping:session:lock', () => {
   lockSession(false);
@@ -673,7 +766,7 @@ handle('keyping:session:lock', () => {
 
 // Re-verifies the master password without altering session state.
 // Used by sensitive operations (e.g., vault export) that require explicit re-confirmation.
-handle('keyping:auth:verify', async (password: unknown) => {
+handle('keyping:auth:verify', (password: unknown) => serialAuth(async () => {
   if (!validPassword(password)) return false;
   if (attempts.isCoolingDown()) return false;
 
@@ -684,7 +777,7 @@ handle('keyping:auth:verify', async (password: unknown) => {
   }
   key.fill(0);
   return true;
-}, { unlocked: true, whenLocked: () => false });
+}), { unlocked: true, whenLocked: () => false });
 
 handle('keyping:auth:getCooldown', () => attempts.snapshot());
 
@@ -837,11 +930,11 @@ function takePendingImport(): PendingImport {
   return pendingImport;
 }
 
+// Vista previa de una importación: solo los campos públicos conocidos (lista blanca). Antes se devolvía
+// cualquier clave desconocida del archivo, y uno hostil podía llenar la interfaz de datos arbitrarios.
 function previewEntry(e: ImportEntry): Record<string, unknown> {
-  const { secret, password, pwd, hash, normalized, customFields, ...rest } = e as any;
-  void secret; void password; void pwd; void hash; void normalized;
-  if (Array.isArray(customFields)) rest.customFields = publicFields(customFields.filter((f: any) => f && typeof f === 'object'));
-  return rest;
+  const src: any = e && typeof e === 'object' ? e : {};
+  return toPublic({ ...src, customFields: Array.isArray(src.customFields) ? src.customFields.filter((f: any) => f && typeof f === 'object') : undefined }, true);
 }
 
 handle('keyping:parseImport', async (raw: unknown, password?: unknown) => {
@@ -966,7 +1059,8 @@ handle('keyping:attachment:addData', async (entryId: unknown, input: any) => {
 handle('keyping:attachment:save', async (entryId: unknown, attachmentId: unknown) => {
   const found = await getAttachmentData(asId(entryId), asId(attachmentId));
   if (!found || !win) return false;
-  const res = await dialog.showSaveDialog(win, { defaultPath: found.meta.name });
+  // Solo un nombre de archivo: un adjunto importado no puede proponer una ruta (p. ej. la carpeta de inicio).
+  const res = await dialog.showSaveDialog(win, { defaultPath: path.basename(safeFileName(found.meta.name) || 'archivo') });
   if (res.canceled || !res.filePath) return false;
   const buf = Buffer.from(found.dataBase64, 'base64');
   await fs.promises.writeFile(res.filePath, buf, { mode: 0o600 });
@@ -991,15 +1085,17 @@ handle('keyping:attachment:remove', (entryId: unknown, attachmentId: unknown) =>
 handle('keyping:attachment:usage', () => getAttachmentUsage(), { unlocked: true });
 
 // «Copiar carpeta como .env»: pide de nuevo la contraseña maestra porque saca muchas claves de golpe.
-async function verifyMasterForEnv(password: unknown): Promise<void> {
-  if (!validPassword(password)) throw new Error('env-password-required');
-  if (attempts.isCoolingDown()) throw new Error('env-cooldown');
-  const key = await verifyPasswordAndDeriveKey(password);
-  if (!key) {
-    attempts.recordFailure();
-    throw new Error('env-wrong-password');
-  }
-  key.fill(0);
+function verifyMasterForEnv(password: unknown): Promise<void> {
+  return serialAuth(async () => {
+    if (!validPassword(password)) throw new Error('env-password-required');
+    if (attempts.isCoolingDown()) throw new Error('env-cooldown');
+    const key = await verifyPasswordAndDeriveKey(password);
+    if (!key) {
+      attempts.recordFailure();
+      throw new Error('env-wrong-password');
+    }
+    key.fill(0);
+  });
 }
 
 // Ámbito del .env: carpeta (texto, como en la 2.0) o { project, environment } (2.1).
@@ -1104,7 +1200,8 @@ const MCP_TEXT = {
     'projects-replace': (s: string, n: number) => `Dejar solo el proyecto «${s}» en ${n} ficha(s)`,
     rename: (s: string) => `Renombrar a «${s}»`,
     merge: (s: string, n: number) => `Juntar ${n} elementos en la ficha «${s}» (antes se hace una copia de la bóveda)`,
-    credential: (s: string) => `Cambiar los datos de una credencial (no su valor): ${s}`
+    credential: (s: string) => `Cambiar los datos de una credencial (no su valor): ${s}`,
+    more: (n: number, total: number) => `… y ${n} más que no caben aquí (${total} en total). Si no sabes cuáles son, pulsa «No permitir».`
   },
   en: {
     title: 'Claude wants to change your vault',
@@ -1117,18 +1214,37 @@ const MCP_TEXT = {
     'projects-replace': (s: string, n: number) => `Keep only project "${s}" on ${n} card(s)`,
     rename: (s: string) => `Rename to "${s}"`,
     merge: (s: string, n: number) => `Merge ${n} items into the card "${s}" (the vault is backed up first)`,
-    credential: (s: string) => `Change a credential's details (not its value): ${s}`
+    credential: (s: string) => `Change a credential's details (not its value): ${s}`,
+    more: (n: number, total: number) => `… and ${n} more that do not fit here (${total} in total). If you do not know which, choose "Don't allow".`
   }
 } as const;
 
+// Tope de cuadros en espera y de cuadros por minuto: un cliente (o un modelo engañado por un texto de la
+// bóveda) no puede bombardear con confirmaciones hasta que alguien pulse «Permitir» por cansancio.
+const MCP_MAX_PENDING_CONFIRMS = 3;
+const MCP_MAX_CONFIRMS_PER_MINUTE = 12;
+const MCP_ITEMS_SHOWN = 40;
+let mcpPendingConfirms = 0;
+let mcpConfirmTimes: number[] = [];
+
 function confirmMcpChange(change: ChangeRequest): Promise<boolean> {
+  const nowMs = Date.now();
+  mcpConfirmTimes = mcpConfirmTimes.filter(t => nowMs - t < 60_000);
+  if (mcpPendingConfirms >= MCP_MAX_PENDING_CONFIRMS || mcpConfirmTimes.length >= MCP_MAX_CONFIRMS_PER_MINUTE) {
+    return Promise.reject(new Error('Too many change requests are waiting for the user. Wait and ask the user before retrying.'));
+  }
+  mcpConfirmTimes.push(nowMs);
+  mcpPendingConfirms++;
   // Un cuadro cada vez: las peticiones se ponen en cola.
   const run = async (): Promise<boolean> => {
     if (!win || win.isDestroyed() || !isUnlocked()) return false;
     const t = MCP_TEXT[mcpLang];
     const describe = (t as any)[change.action] as ((s: string, n: number) => string) | undefined;
-    const items = change.items.slice(0, 12).map(i => `• ${i}`);
-    if (change.items.length > 12) items.push(`… +${change.items.length - 12}`);
+    // Todo lo que se enseña pasa por displayText: una línea por elemento, sin caracteres de control ni de
+    // dirección de escritura, para que el cuadro no pueda llevar líneas inventadas.
+    const items = change.items.slice(0, MCP_ITEMS_SHOWN).map(i => `• ${displayText(i, 100)}`);
+    if (change.items.length > MCP_ITEMS_SHOWN) items.push(t.more(change.items.length - MCP_ITEMS_SHOWN, change.items.length));
+    change = { ...change, summary: displayText(change.summary, 300) };
     if (win.isMinimized()) win.restore();
     win.show();
     win.focus();
@@ -1144,7 +1260,7 @@ function confirmMcpChange(change: ChangeRequest): Promise<boolean> {
     });
     return res.response === 1;
   };
-  const next = mcpConfirmQueue.then(run, run);
+  const next = mcpConfirmQueue.then(run, run).finally(() => { mcpPendingConfirms--; });
   mcpConfirmQueue = next.catch(() => false);
   return next;
 }
@@ -1202,6 +1318,14 @@ async function mcpStatus() {
 function langArg(value: unknown): void {
   if (value === 'es' || value === 'en') mcpLang = value;
 }
+
+// Capturas de pantalla de la ventana: bloqueadas en la app instalada salvo que se permitan aquí.
+handle('keyping:capture:get', async () => ({ allowed: await getAllowScreenCapture(), enforced: app.isPackaged && process.platform !== 'linux' }));
+handle('keyping:capture:set', async (allow: unknown) => {
+  const allowed = await setAllowScreenCapture(allow === true);
+  await applyContentProtection();
+  return { allowed, enforced: app.isPackaged && process.platform !== 'linux' };
+}, { unlocked: true });
 
 handle('keyping:mcp:status', async (lang: unknown) => { langArg(lang); return mcpStatus(); });
 handle('keyping:mcp:set', async (enabled: unknown, lang: unknown) => {

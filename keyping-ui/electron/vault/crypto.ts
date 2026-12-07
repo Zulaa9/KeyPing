@@ -37,6 +37,22 @@ export function hasSessionKey(): boolean {
   return !!sessionKey;
 }
 
+/**
+ * Sello de un ajuste guardado en claro, hecho con la clave de la sesión: solo quien ha desbloqueado la bóveda
+ * puede producirlo. null si la sesión está bloqueada.
+ */
+export function sessionMac(label: string): string | null {
+  if (!sessionKey) return null;
+  return createHmac('sha256', sessionKey).update(`keyping-setting-v1|${label}`).digest('hex');
+}
+
+export function sameMac(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
 // ---- Auth file (kp-auth.json) ----
 
 export type AuthFileData = {

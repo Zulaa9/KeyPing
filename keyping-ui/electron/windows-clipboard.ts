@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import * as path from 'node:path';
 
 // Electron no permite escribir texto y formatos propios en una sola operación: cada escritura
 // vacía el portapapeles. Por eso en Windows se usa un proceso auxiliar que publica el texto junto
@@ -40,10 +41,19 @@ export const WINDOWS_CLIPBOARD_ARGS: readonly string[] = [
 
 export type ClipboardHelperRunner = (args: readonly string[], stdin: string) => Promise<boolean>;
 
+/**
+ * Ruta completa del PowerShell del sistema. Con solo `powershell.exe`, Node busca primero en la carpeta de
+ * trabajo: un ejecutable con ese nombre dejado ahí se habría ejecutado y habría recibido el secreto.
+ */
+export function systemPowerShellPath(env: NodeJS.ProcessEnv = process.env): string {
+  const root = env['SystemRoot'] || env['windir'] || 'C:\\Windows';
+  return path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+}
+
 const runPowerShell: ClipboardHelperRunner = (args, stdin) =>
   new Promise(resolve => {
     const child = execFile(
-      'powershell.exe',
+      systemPowerShellPath(),
       [...args],
       { windowsHide: true, timeout: 8000 },
       err => resolve(!err)

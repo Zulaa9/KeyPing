@@ -212,6 +212,8 @@ type KeypingApi = {
   envImportPreview?(text: string, opts: EnvImportOptions): Promise<EnvImportPlan>;
   envImportApply?(text: string, opts: EnvImportOptions): Promise<EnvImportResult>;
   onVaultChanged?(listener: () => void): () => void;
+  captureStatus?(): Promise<{ allowed: boolean; enforced: boolean }>;
+  setCaptureAllowed?(allow: boolean): Promise<{ allowed: boolean; enforced: boolean }>;
   mcpStatus?(lang?: string): Promise<McpStatus>;
   mcpSet?(enabled: boolean, lang?: string): Promise<McpStatus>;
 };
@@ -454,6 +456,16 @@ export class ElectronService {
     const api = this.need();
     if (!api.envImportApply) throw new Error('not-supported');
     return api.envImportApply(text, opts);
+  }
+  /** Capturas de pantalla de la ventana: bloqueadas por defecto en la app instalada. */
+  captureStatus(): Promise<{ allowed: boolean; enforced: boolean } | null> {
+    const api = this.need();
+    return api.captureStatus ? api.captureStatus() : Promise.resolve(null);
+  }
+  setCaptureAllowed(allow: boolean): Promise<{ allowed: boolean; enforced: boolean }> {
+    const api = this.need();
+    if (!api.setCaptureAllowed) throw new Error('not-supported');
+    return api.setCaptureAllowed(allow);
   }
   mcpStatus(lang?: string): Promise<McpStatus | null> {
     const api = this.need();

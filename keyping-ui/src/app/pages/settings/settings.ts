@@ -106,6 +106,24 @@ export class SettingsComponent implements OnInit, OnDestroy {
   mcpBusy = false;
   mcpCopied = false;
 
+  capture: { allowed: boolean; enforced: boolean } | null = null;
+
+  private async loadCapture(): Promise<void> {
+    try {
+      this.capture = await this.es.captureStatus();
+    } catch {
+      this.capture = null;
+    }
+  }
+
+  async onToggleCapture(allow: boolean): Promise<void> {
+    try {
+      this.capture = await this.es.setCaptureAllowed(allow);
+    } catch {
+      await this.loadCapture();
+    }
+  }
+
   private async loadMcp(): Promise<void> {
     try {
       this.mcp = await this.es.mcpStatus(this.i18n.currentLanguage);
@@ -202,6 +220,7 @@ export class SettingsComponent implements OnInit, OnDestroy {
     });
     void this.loadHistorySettings();
     void this.loadMcp();
+    void this.loadCapture();
     void this.runIntegrityCheck();
     const fragment = this.route.snapshot.fragment;
     if (fragment === 'integrity' || fragment === 'import' || fragment === 'claude') {

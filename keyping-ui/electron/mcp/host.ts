@@ -1,14 +1,16 @@
 // Lado de la app de la conexión con Claude (MCP de estructura). Escucha en un socket local (Unix) o una
-// tubería con nombre (Windows), sin red. Solo atiende a quien presenta el token del archivo de la carpeta
-// de datos (permisos 0600), que lee el puente que lanza Claude. Sin Electron: se prueba con Node.
+// tubería con nombre (Windows), sin red. Solo atiende a quien demuestra conocer el token del archivo de la carpeta
+// de datos (permisos 0600), que lee el puente que lanza Claude. El token nunca viaja: desafío-respuesta con HMAC. Sin Electron: se prueba con Node.
 import * as net from 'net';
 import { promises as fs } from 'fs';
-import { randomBytes, timingSafeEqual } from 'crypto';
+import { randomBytes } from 'crypto';
 import { handleMcpMessage, type StructureApi } from '../../core/structure-mcp';
-import { mcpSocketPath, mcpTokenPath } from './paths';
+import { mcpProof, mcpSocketPath, mcpTokenPath, NONCE_RE, sameProof } from './paths';
 
 const MAX_LINE = 1024 * 1024;
 const MAX_CLIENTS = 4;
+// Peticiones a la vez por conexión: un cliente no puede encolar trabajo (ni cuadros de confirmación) sin fin.
+const MAX_IN_FLIGHT = 8;
 
 export type McpHostDeps = { dataDir: string; version: string; api: StructureApi; platform?: NodeJS.Platform };
 
@@ -28,12 +30,6 @@ export function lineReader(socket: net.Socket, onLine: (line: string) => void): 
   });
 }
 
-function sameToken(a: string, b: string): boolean {
-  const x = Buffer.from(a);
-  const y = Buffer.from(b);
-  return x.length === y.length && timingSafeEqual(x, y);
-}
-
 export class McpHost {
   private server: net.Server | null = null;
   private token = '';
@@ -51,10 +47,8 @@ export class McpHost {
 
   async start(): Promise<void> {
     if (this.server) return;
-    this.token = randomBytes(32).toString('hex');
+    const token = randomBytes(32).toString('hex');
     const tokenFile = mcpTokenPath(this.deps.dataDir);
-    await fs.writeFile(tokenFile, this.token, { mode: 0o600 });
-    await fs.chmod(tokenFile, 0o600).catch(() => {});
     const sock = this.socketPath;
     if ((this.deps.platform ?? process.platform) !== 'win32') {
       // Un socket que quedó de una sesión anterior impide escuchar; solo se borra si es un socket.
@@ -69,6 +63,17 @@ export class McpHost {
       server.listen(sock, () => { server.off('error', reject); resolve(); });
     });
     if ((this.deps.platform ?? process.platform) !== 'win32') await fs.chmod(sock, 0o600).catch(() => {});
+    // El token solo se escribe cuando ya se escucha: si otro proceso ocupa el nombre, no queda en disco un
+    // token que el puente pudiera usar contra un servidor ajeno. Se crea de cero (wx) con permisos 0600.
+    try {
+      await fs.unlink(tokenFile).catch(() => {});
+      await fs.writeFile(tokenFile, token, { mode: 0o600, flag: 'wx' });
+      await fs.chmod(tokenFile, 0o600).catch(() => {});
+    } catch (err) {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      throw err;
+    }
+    this.token = token;
     this.server = server;
   }
 
@@ -87,14 +92,26 @@ export class McpHost {
     socket.on('close', () => this.clients.delete(socket));
     socket.on('error', () => socket.destroy());
     let authed = false;
+    let clientNonce = '';
+    let hostNonce = '';
     const authTimer = setTimeout(() => { if (!authed) socket.destroy(); }, 5000);
+    socket.on('close', () => clearTimeout(authTimer));
+    let inFlight = 0;
     const send = (obj: unknown) => { if (!socket.destroyed) socket.write(JSON.stringify(obj) + '\n'); };
     lineReader(socket, line => {
       let msg: any;
       try { msg = JSON.parse(line); } catch { socket.destroy(); return; }
       if (!authed) {
+        // 1) hello con el nonce del cliente -> la app responde con su nonce y su prueba (el cliente comprueba
+        //    que habla con el KeyPing que escribió el token). 2) auth con la prueba del cliente.
+        if (!hostNonce && msg?.type === 'hello' && typeof msg.nonce === 'string' && NONCE_RE.test(msg.nonce) && this.token) {
+          clientNonce = msg.nonce;
+          hostNonce = randomBytes(32).toString('hex');
+          send({ type: 'challenge', nonce: hostNonce, proof: mcpProof(this.token, 'host', clientNonce, hostNonce) });
+          return;
+        }
         clearTimeout(authTimer);
-        if (msg?.type === 'auth' && typeof msg.token === 'string' && this.token && sameToken(msg.token, this.token)) {
+        if (hostNonce && msg?.type === 'auth' && this.token && sameProof(msg.proof, mcpProof(this.token, 'client', clientNonce, hostNonce))) {
           authed = true;
           send({ type: 'auth', ok: true });
         } else {
@@ -103,9 +120,15 @@ export class McpHost {
         }
         return;
       }
+      if (inFlight >= MAX_IN_FLIGHT) {
+        send({ jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32000, message: 'Too many requests in progress' } });
+        return;
+      }
+      inFlight++;
       void handleMcpMessage(this.deps.api, msg, this.deps.version)
         .then(res => { if (res) send(res); })
-        .catch(() => send({ jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32603, message: 'Internal error' } }));
+        .catch(() => send({ jsonrpc: '2.0', id: msg?.id ?? null, error: { code: -32603, message: 'Internal error' } }))
+        .finally(() => { inFlight--; });
     });
   }
 }

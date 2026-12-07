@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { loadVault, saveVault, checkVaultIntegrity, vaultFileExists, backupLegacyVault, backupVaultBeforeMerge } from './file';
 import { withVaultLock } from './fsutil';
 import type { VaultEntry, VaultData } from './types';
-import { encryptVault, decryptVault, loadOrCreateHmacKey, hmacSha256 } from './crypto';
+import { encryptVault, decryptVault, loadOrCreateHmacKey, hmacSha256, sessionMac, sameMac } from './crypto';
 import { loadSettings, saveSettings, DEFAULT_MAX_HISTORY } from './settings';
 import { VaultOps } from '../../core/vault-ops';
 import type { EnvScope } from '../../core/env-export';
@@ -144,12 +144,31 @@ export async function getHistorySettings(): Promise<{ maxHistoryPerEntry: number
 }
 
 /** Conexión con Claude (MCP de estructura): apagada por defecto. */
+const MCP_SETTING_LABEL = 'mcp-enabled';
+
+/**
+ * Solo cuenta como encendida si el ajuste lleva el sello de la sesión actual: con la bóveda bloqueada, o si
+ * alguien editó keyping-settings.json a mano, es «apagada».
+ */
 export async function getMcpEnabled(): Promise<boolean> {
-  return (await loadSettings()).mcpEnabled;
+  const s = await loadSettings();
+  return s.mcpEnabled && sameMac(s.mcpMac, sessionMac(MCP_SETTING_LABEL));
 }
 
 export async function setMcpEnabled(enabled: boolean): Promise<boolean> {
-  return (await saveSettings({ mcpEnabled: enabled === true })).mcpEnabled;
+  const on = enabled === true;
+  const mac = on ? sessionMac(MCP_SETTING_LABEL) : '';
+  if (on && !mac) throw new Error('Session locked');
+  await saveSettings({ mcpEnabled: on, mcpMac: mac || '' });
+  return getMcpEnabled();
+}
+
+export async function getAllowScreenCapture(): Promise<boolean> {
+  return (await loadSettings()).allowScreenCapture;
+}
+
+export async function setAllowScreenCapture(allow: boolean): Promise<boolean> {
+  return (await saveSettings({ allowScreenCapture: allow === true })).allowScreenCapture;
 }
 
 export async function updateHistorySettings(maxHistoryPerEntry: number): Promise<{ maxHistoryPerEntry: number }> {
