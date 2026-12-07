@@ -110,8 +110,8 @@ test('merge import with selection keeps the selected history chain', async () =>
   await svc.authSetup('Maestra-Movil-123');
   const e = await svc.savePassword('Uno-Uno-1', 'x');
   await svc.updatePassword(e.id, 'Uno-Uno-2');
-  const file = JSON.stringify((await svc.exportVault('master', 'Exp-1', true)).payload);
-  const preview = await svc.parseImport(file, 'Exp-1');
+  const file = JSON.stringify((await svc.exportVault('master', 'Exporta-1', true)).payload);
+  const preview = await svc.parseImport(file, 'Exporta-1');
   const idx = preview.entries.findIndex((p: any) => p.active !== false);
   const r = await svc.importVault('merge', [{ idx, label: 'Copia' }]);
   assert.equal(r.imported, 1);
@@ -153,4 +153,12 @@ test('a failed promotion keeps the pending vault for the next unlock', async () 
   assert.equal(await store.read(PENDING_VAULT_FILE), null);
   const [e] = await svc.listPasswords();
   assert.equal(await svc.getPassword(e.id), 'Secreto-Uno-1');
+});
+
+test('exportación: la contraseña del archivo exige la misma longitud mínima que la maestra', async () => {
+  const { svc } = service();
+  await svc.authSetup('Maestra-Movil-123');
+  await svc.savePassword('Uno-Uno-1', 'x');
+  await assert.rejects(() => svc.exportVault('master', 'corta-1', true), /Password required/);
+  assert.equal((await svc.exportVault('master', 'larga-12', true)).enc, 'master');
 });

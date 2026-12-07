@@ -57,7 +57,11 @@ test('folders: mover, fusionar, borrar sin perder entradas', () => {
 test('.env: comillas y duplicados', () => {
   assert.equal(envQuote('sk_live_123-abc'), 'sk_live_123-abc');
   assert.equal(envQuote('a b"c'), "'a b\"c'");
-  assert.equal(envQuote('l1\nl2'), "'l1\nl2'");
+  assert.equal(envQuote('l1\nl2'), '"l1\\nl2"');
+  // Con barras no cabe entre comillas dobles: comillas simples, salvo que una línea parezca otra variable.
+  assert.equal(envQuote('a\\b\nfin'), "'a\\b\nfin'");
+  assert.equal(envQuote('a\\b\nPATH=/tmp/x'), null);
+  assert.equal(envQuote('x\nPATH=/tmp/x'), '"x\\nPATH=/tmp/x"');
   assert.equal(envQuote("it's"), '"it\'s"');
   // Nunca comillas invertidas: en un shell que haga `source` del archivo ejecutarían órdenes.
   assert.equal(envQuote("a'b$(id)"), null);

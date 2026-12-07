@@ -1,0 +1,71 @@
+name: Pruebas
+
+# Todas las pruebas de la app en cada cambio: núcleo, proceso principal y los flujos de extremo a extremo
+# de escritorio (Electron real) y de móvil (build web con la capa nativa simulada).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'keyping-ui/**'
+      - '.github/workflows/tests.yml'
+  pull_request:
+    paths:
+      - 'keyping-ui/**'
+      - '.github/workflows/tests.yml'
+  workflow_dispatch:
+
+# Solo lectura: aquí se ejecuta código de terceros (npm ci) y código de la propia rama.
+permissions:
+  contents: read
+
+concurrency:
+  group: pruebas-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: keyping-ui
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # node --test necesita Node 21 o superior para resolver el patrón de los tests.
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Electron descarga su binario al primer uso: varios tests a la vez chocarían entre sí.
+      - name: Download Electron binary
+        run: node -e "require('electron')"
+
+      - name: Core tests
+        run: npm run test:core
+
+      - name: Main-process tests
+        run: npm run test:electron
+
+      # Chromium para los flujos de móvil, con las bibliotecas del sistema que necesita.
+      - name: Install Chromium for Playwright
+        run: npx --no-install playwright install --with-deps chromium
+
+      - name: Mobile end-to-end
+        run: npm run test:mobile-e2e
+
+      # Electron necesita una pantalla: xvfb la simula. El sandbox de Chromium no está disponible en el
+      # contenedor de CI sin permisos de root sobre chrome-sandbox, así que se prepara como en una instalación.
+      - name: Desktop end-to-end
+        run: |
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+          xvfb-run -a npm run test:desktop-e2e

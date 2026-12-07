@@ -607,7 +607,8 @@ export class KeypingService {
         const enc = await this.encrypt(json, this.sessionKey!);
         return { base64: enc, filename: exportFilename(at, EXPORT_EXTENSION_NATIVE), format: nativeFormatFor(parsed), enc: 'native' };
       }
-      if (!validPassword(password)) throw new Error('Password required for export');
+      // La misma longitud mínima que la contraseña maestra: un archivo exportado se puede atacar sin límite de intentos.
+      if (!validPassword(password, 8)) throw new Error('Password required for export');
       const { salt, iterations, data } = await encryptMasterExport(json, password, this.crypto);
       const payload: MasterExportPayload = { format: portableFormatFor(parsed), enc: 'master', iterations, salt, data };
       return { payload, filename: exportFilename(at), format: payload.format, enc: payload.enc };

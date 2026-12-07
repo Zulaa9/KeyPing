@@ -910,7 +910,8 @@ handle('keyping:exportVault', async (args?: { mode?: unknown; password?: unknown
     return { base64: buf.toString('base64'), filename: `keyping-vault-${stamp}.keyping`, format, enc: 'native' };
   }
 
-  if (!validPassword(args?.password)) throw new Error('Password required for export');
+  // La misma longitud mínima que la contraseña maestra: un archivo exportado se puede atacar sin límite de intentos.
+  if (!validPassword(args?.password, 8)) throw new Error('Password required for export');
   const payload = await exportVaultWithPassword(args!.password as string, includeHistory);
   return { payload, filename: `keyping-vault-${stamp}.kpenc`, format: payload.format, enc: payload.enc };
 }, { unlocked: true });
