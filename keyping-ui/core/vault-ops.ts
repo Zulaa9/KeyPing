@@ -674,6 +674,17 @@ export class VaultOps {
     });
   }
 
+  /** Valor que acompaña a los ajustes sellados; con `rotate` se cambia (los sellos anteriores dejan de valer). */
+  async settingsNonce(rotate = false): Promise<string | null> {
+    if (!rotate) return (await this.deps.load()).settingsNonce ?? null;
+    return this.deps.lock(async () => {
+      const vault = await this.deps.load();
+      vault.settingsNonce = `${this.deps.uuid()}${this.deps.uuid()}`.replace(/[^A-Za-z0-9]/g, '').slice(0, 48);
+      await this.deps.save(vault);
+      return vault.settingsNonce;
+    });
+  }
+
   /** JSON que va cifrado dentro del archivo de exportación. */
   async exportJson(includeHistory = true): Promise<string> {
     return JSON.stringify(dataForExport(await this.deps.load(), includeHistory));
@@ -687,6 +698,9 @@ export class VaultOps {
       const mapped = mapImportedEntries(limitImport(entries), hash, () => this.deps.uuid(), { keepIds: true, attachmentIdMap: map }, () => this.now());
       applyAttachmentFacts(mapped, facts);
       const vault: VaultData = { entries: mapped, hashVersion: HASH_VERSION, schemaVersion: SCHEMA_VERSION };
+      // Los ajustes sellados son de esta instalación, no del archivo importado: se conservan.
+      const nonce = await this.deps.load().then(v => v.settingsNonce, () => undefined);
+      if (nonce) vault.settingsNonce = nonce;
       if (extras.folders?.length) createFoldersFrom(vault, extras.folders);
       const templates = sanitizeTemplates(extras.templates, () => this.deps.uuid());
       if (templates.length) vault.templates = templates;

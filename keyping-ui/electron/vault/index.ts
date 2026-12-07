@@ -148,16 +148,28 @@ const MCP_SETTING_LABEL = 'mcp-enabled';
 
 /**
  * Solo cuenta como encendida si el ajuste lleva el sello de la sesión actual: con la bóveda bloqueada, o si
- * alguien editó keyping-settings.json a mano, es «apagada».
+ * alguien editó keyping-settings.json a mano, es «apagada». El sello incluye un valor guardado dentro de la
+ * bóveda que cambia en cada encendido o apagado: un keyping-settings.json antiguo (de cuando estaba
+ * encendida) no sirve para volver a encenderla.
  */
 export async function getMcpEnabled(): Promise<boolean> {
   const s = await loadSettings();
-  return s.mcpEnabled && sameMac(s.mcpMac, sessionMac(MCP_SETTING_LABEL));
+  if (!s.mcpEnabled || !s.mcpMac) return false;
+  let nonce: string | null = null;
+  try {
+    nonce = await ops.settingsNonce();
+  } catch {
+    return false;
+  }
+  return !!nonce && sameMac(s.mcpMac, sessionMac(`${MCP_SETTING_LABEL}|${nonce}`));
 }
 
 export async function setMcpEnabled(enabled: boolean): Promise<boolean> {
   const on = enabled === true;
-  const mac = on ? sessionMac(MCP_SETTING_LABEL) : '';
+  if (on && !sessionMac(MCP_SETTING_LABEL)) throw new Error('Session locked');
+  // Al apagar con la bóveda bloqueada no se puede cambiar el valor, pero tampoco hace falta: sin sello no cuenta.
+  const nonce = await ops.settingsNonce(true).catch(() => null);
+  const mac = on && nonce ? sessionMac(`${MCP_SETTING_LABEL}|${nonce}`) : '';
   if (on && !mac) throw new Error('Session locked');
   await saveSettings({ mcpEnabled: on, mcpMac: mac || '' });
   return getMcpEnabled();
@@ -189,8 +201,7 @@ export async function exportEncryptedVault(includeHistory = true): Promise<{ buf
 
 export async function exportVaultWithPassword(password: string, includeHistory = true): Promise<MasterExportPayload> {
   const json = await ops.exportJson(includeHistory);
-  const { salt, iterations, data: encData } = await encryptMasterExport(json, password, nodeCrypto);
-  return { format: portableFormatFor(JSON.parse(json)), enc: 'master', iterations, salt, data: encData };
+  return encryptMasterExport(json, password, nodeCrypto);
 }
 
 export type ParsedImport = {

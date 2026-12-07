@@ -2,7 +2,7 @@ import { randomBytes, pbkdf2Sync, createCipheriv, createDecipheriv, createHmac, 
 import { promises as fs } from 'fs';
 import { dataFile } from './paths';
 import { atomicWriteFile, fileExists } from './fsutil';
-import { ARGON2_DEFAULT, KDF_ARGON2ID, argon2idKey, parseArgon2Params, type Argon2Params } from '../../core/kdf';
+import { KDF_ARGON2ID, argon2idKey, isNewerAuthFile, newVaultArgon2, parseArgon2Params, type Argon2Params } from '../../core/kdf';
 
 // kp-auth.json: replaces kp-master.key. Stores password-derived key verification data.
 // kp-master.key: legacy (<= 1.0.x), kept only for one-time migration on first unlock after upgrade.
@@ -135,6 +135,15 @@ export function copySessionKey(): Buffer | null {
   return copy;
 }
 
+/** true si kp-auth.json lo escribió una versión más nueva (derivación desconocida para esta). */
+export async function authFromNewerVersion(): Promise<boolean> {
+  try {
+    return isNewerAuthFile(JSON.parse(await fs.readFile(getAuthFilePath(), 'utf8')));
+  } catch {
+    return false;
+  }
+}
+
 export async function hasAuthFile(): Promise<boolean> {
   return fileExists(getAuthFilePath());
 }
@@ -198,7 +207,7 @@ export async function verifyPasswordAndDeriveKey(password: string): Promise<Buff
  */
 export function deriveNewAuth(password: string, previousKeys: Buffer[] = []): { auth: AuthFileData; key: Buffer } {
   const salt = randomBytes(32);
-  const argon2 = { ...ARGON2_DEFAULT };
+  const argon2 = newVaultArgon2();
   const auth: AuthFileData = { salt: salt.toString('hex'), iterations: AUTH_PBKDF2_ITER, check: '', kdf: KDF_ARGON2ID, argon2 };
   const key = deriveAuthKey(password, auth);
   auth.check = makeCheck(key);

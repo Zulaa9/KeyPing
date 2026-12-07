@@ -404,3 +404,21 @@ test('auth: la clave anterior queda envuelta con la nueva y abre lo que se cifr�
   assert.deepEqual(await previousVaultKeys(), []);
   clearSessionKey();
 });
+
+test('conexión con Claude: un keyping-settings.json antiguo no vuelve a encenderla', async () => {
+  const v = await import('../vault/index');
+  await freshSession();
+  await v.addPasswordToVault('Secreto-Uno-1', { label: 'Uno' });
+  assert.equal(await v.setMcpEnabled(true), true);
+  const settingsFile = path.join(dir, 'keyping-settings.json');
+  const whenOn = await fs.readFile(settingsFile);
+  assert.equal(await v.setMcpEnabled(false), false);
+  await fs.writeFile(settingsFile, whenOn);
+  assert.equal(await v.getMcpEnabled(), false, 'el sello de antes ya no vale');
+  // Encenderla de nuevo sí funciona, y sobrevive a una importación que sustituye la bóveda.
+  assert.equal(await v.setMcpEnabled(true), true);
+  await v.overwriteVaultWithEntries([{ secret: 'Otro-Secreto-2', label: 'Dos' } as any]);
+  assert.equal(await v.getMcpEnabled(), true);
+  clearSessionKey();
+  assert.equal(await v.getMcpEnabled(), false, 'bloqueada: apagada');
+});

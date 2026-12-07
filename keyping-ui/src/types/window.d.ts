@@ -30,7 +30,7 @@ declare global {
 
   type KeypingAuthResult =
     | { ok: true; warning?: 'vault-unreadable' | 'legacy-unverified' }
-    | { ok: false; reason: 'invalid' | 'cooldown' | 'auth-missing' | 'vault-unreadable' | 'error'; remainingMs?: number; dataDir?: string };
+    | { ok: false; reason: 'invalid' | 'cooldown' | 'auth-missing' | 'vault-unreadable' | 'newer-version' | 'error'; remainingMs?: number; dataDir?: string };
 
   type KeypingSetupImportResult =
     | { ok: true; imported: number; warning?: 'vault-unreadable' | 'import-failed' }

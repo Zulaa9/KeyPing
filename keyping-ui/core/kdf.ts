@@ -45,6 +45,69 @@ export function parseArgon2Params(raw: unknown): Argon2Params | null {
   return { m, t, p };
 }
 
+// ---- Memoria según el equipo ----
+// 64 MiB es el suelo. Un equipo rápido puede permitirse más memoria por el mismo tiempo de espera, y cada MiB
+// extra encarece cada intento de quien ataque el archivo. La app mide una vez (unos 8 MiB, décimas de segundo)
+// y elige la mayor memoria, en pasos de 32 MiB, que quepa en ARGON2_BUDGET_MS. Nunca baja del valor por
+// defecto ni pasa de ARGON2_MAX. Solo afecta a la bóveda de este equipo: las exportaciones usan el valor fijo.
+export const ARGON2_BUDGET_MS = 1000;
+const PROBE_KIB = 8192;
+
+/** Parámetros para una bóveda nueva dado lo que tarda este equipo por MiB (con 2 pasadas). */
+export function argon2ParamsFor(msPerMiB: number, budgetMs = ARGON2_BUDGET_MS): Argon2Params {
+  const step = 32 * 1024;
+  const fit = Number.isFinite(msPerMiB) && msPerMiB > 0 ? Math.floor((budgetMs / msPerMiB) * 1024 / step) * step : 0;
+  return { m: Math.min(ARGON2_MAX.m, Math.max(ARGON2_DEFAULT.m, fit)), t: ARGON2_DEFAULT.t, p: ARGON2_DEFAULT.p };
+}
+
+let calibrate = false;
+let chosen: Argon2Params | null = null;
+
+/** Lo activan las apps al arrancar; en pruebas y herramientas queda apagado (parámetros por defecto). */
+export function enableArgon2Calibration(on = true): void {
+  calibrate = on;
+  chosen = null;
+}
+
+/** Parámetros con los que se crea (o se vuelve a cifrar) la bóveda en este equipo. */
+export function newVaultArgon2(now: () => number = () => Date.now()): Argon2Params {
+  if (!calibrate) return { ...ARGON2_DEFAULT };
+  if (!chosen) {
+    try {
+      const salt = new Uint8Array(16);
+      const pwd = new Uint8Array(8);
+      let best = Infinity;
+      // Dos medidas y se toma la mejor: la primera incluye el calentamiento del motor de JavaScript.
+      for (let i = 0; i < 2; i++) {
+        const t0 = now();
+        argon2id(pwd, salt, { m: PROBE_KIB, t: ARGON2_DEFAULT.t, p: 1, dkLen: 32 });
+        best = Math.min(best, now() - t0);
+      }
+      chosen = argon2ParamsFor(Math.max(best, 1) / (PROBE_KIB / 1024));
+    } catch {
+      chosen = { ...ARGON2_DEFAULT };
+    }
+  }
+  return { ...chosen };
+}
+
+/**
+ * ¿Es un kp-auth.json bien formado cuya derivación esta versión no conoce (lo escribió un KeyPing más nuevo)?
+ * Sirve para decir «actualiza KeyPing» en lugar de «contraseña incorrecta». Un Argon2id con parámetros por
+ * debajo del mínimo no cuenta: eso es un archivo manipulado, no una versión más nueva.
+ */
+export function isNewerAuthFile(parsed: unknown): boolean {
+  if (!parsed || typeof parsed !== 'object') return false;
+  const r = parsed as Record<string, unknown>;
+  if (typeof r['salt'] !== 'string' || typeof r['check'] !== 'string') return false;
+  if (typeof r['kdf'] !== 'string') return false;
+  if (r['kdf'] !== KDF_ARGON2ID) return true;
+  const a = r['argon2'] as Record<string, unknown> | undefined;
+  if (!a || typeof a !== 'object' || parseArgon2Params(a)) return false;
+  const above = (k: 'm' | 't' | 'p'): boolean => typeof a[k] === 'number' && (a[k] as number) > ARGON2_MAX[k];
+  return above('m') || above('t') || above('p');
+}
+
 /** Clave de `length` bytes. La contraseña va en UTF-8, igual que con PBKDF2. Bloquea el hilo mientras calcula. */
 export function argon2idKey(password: string, salt: Uint8Array, params: Argon2Params, length = 32): Uint8Array {
   const pwd = utf8Encode(password);

@@ -66,6 +66,7 @@ import {
   setAllowScreenCapture,
 } from './vault';
 import { safeFileName } from '../core/vault-model';
+import { enableArgon2Calibration } from '../core/kdf';
 import { displayText } from '../core/structure-mcp';
 import type { ImportExtras } from '../core/vault-ops';
 import { ATTACHMENT_PREVIEW_MIME, metaFrom, publicFields, toPublic } from '../core/public-entry';
@@ -84,6 +85,7 @@ import {
 } from './vault/file';
 import {
   hasAuthFile,
+  authFromNewerVersion,
   setupMasterPassword,
   verifyPasswordAndDeriveKey,
   setSessionKey,
@@ -440,6 +442,8 @@ if (MCP_BRIDGE_MODE) {
 
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
+    // La memoria de Argon2id para bóvedas nuevas se ajusta a este equipo (se mide al crear la primera clave).
+    enableArgon2Calibration();
 
     // La app no necesita cámara, micrófono, notificaciones ni geolocalización.
     session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
@@ -497,7 +501,7 @@ app.on('before-quit', () => {
 
 type AuthResult =
   | { ok: true; warning?: 'vault-unreadable' | 'legacy-unverified' }
-  | { ok: false; reason: 'invalid' | 'cooldown' | 'auth-missing' | 'vault-unreadable' | 'error'; remainingMs?: number; dataDir?: string };
+  | { ok: false; reason: 'invalid' | 'cooldown' | 'auth-missing' | 'vault-unreadable' | 'newer-version' | 'error'; remainingMs?: number; dataDir?: string };
 
 type LegacyCheck = { salt?: unknown; check?: unknown; iterations?: unknown } | null | undefined;
 
@@ -632,6 +636,8 @@ handle('keyping:auth:unlock', (password: unknown, legacyCheck?: LegacyCheck): Pr
   const generation = lockGeneration;
   try {
     if (await hasAuthFile()) {
+      // Bóveda de una versión más nueva: no es una contraseña incorrecta ni cuenta como intento.
+      if (await authFromNewerVersion()) return { ok: false, reason: 'newer-version', dataDir: dataDir() };
       const key = await verifyPasswordAndDeriveKey(password);
       if (!key) return failAttempt();
       try {

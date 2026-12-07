@@ -478,6 +478,7 @@
   "dashboard.about.site": "Website",
   "app.lock.authMissing": "A vault exists in {{dir}}, but its access file (kp-auth.json) is missing. KeyPing will not create a new password over it, so it is not rendered unusable. Restore that file from a backup.",
   "app.lock.vaultUnreadable": "The password is correct, but the vault file is damaged or cannot be read. KeyPing will not modify it. Folder: {{dir}}",
+  "app.lock.newerVersion": "This vault was saved by a newer version of KeyPing, which this one cannot open. Update KeyPing; your data has not been touched.",
   "app.lock.unlockError": "Unlocking failed because of an unexpected error. Please try again.",
   "settings.master.error.cooldown": "Too many attempts. Wait a few seconds before trying again.",
   "settings.master.error.failed": "The password could not be changed. Your vault is unchanged and still uses the current password.",

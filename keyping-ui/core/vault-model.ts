@@ -427,6 +427,7 @@ export function parseVaultJson(json: string, uuid: IdFactory): VaultData {
 export function copyVaultExtras(raw: any, data: VaultData, uuid: IdFactory): void {
   if (typeof raw?.schemaVersion === 'number' && Number.isFinite(raw.schemaVersion)) data.schemaVersion = raw.schemaVersion;
   if (Array.isArray(raw?.folders)) data.folders = sanitizeFolderList(raw.folders);
+  if (typeof raw?.settingsNonce === 'string' && /^[A-Za-z0-9-]{16,64}$/.test(raw.settingsNonce)) data.settingsNonce = raw.settingsNonce;
   if (Array.isArray(raw?.templates)) data.templates = sanitizeTemplates(raw.templates, uuid);
   if (raw?.attachments && typeof raw.attachments === 'object' && !Array.isArray(raw.attachments)) {
     const blobs: Record<string, string> = {};

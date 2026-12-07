@@ -7,6 +7,12 @@
 //   cifrado = AES-256-GCM(clave, iv) de JSON.stringify({ entries: VaultEntry[], hashVersion })
 //   Al importar, las iteraciones se acotan a [100000, 2000000] (0 o ausente = 600000).
 //
+// 2.1, «keyping-export-v4»: la clave sale de Argon2id en lugar de PBKDF2 (un archivo exportado se puede atacar
+// sin límite de intentos, así que es donde más importa que cada intento cueste memoria):
+//   { "format": "keyping-export-v4", "enc": "master", "kdf": "argon2id", "argon2": { m, t, p },
+//     "salt": base64(16), "data": base64(iv[12] || tag[16] || cifrado) }
+//   Las versiones anteriores lo rechazan por el nombre del formato; v2 y v3 se siguen importando.
+//
 // No portable, «keyping-export-v1» (enc «native», .keyping): { format, enc, vault: base64 } cifrado
 // con la clave de sesión de la bóveda que lo creó; solo se abre en esa misma bóveda.
 //
@@ -21,12 +27,14 @@ import { concatBytes, fromBase64, toBase64, utf8Decode, utf8Encode, wipe } from 
 import type { ImportEntry } from './vault-model';
 import type { VaultData, VaultEntry } from './types';
 import type { ImportExtras } from './vault-ops';
+import { ARGON2_DEFAULT, KDF_ARGON2ID, argon2idKeyAsync, parseArgon2Params, type Argon2Params } from './kdf';
 
 export const EXPORT_FORMAT_PORTABLE = 'keyping-export-v2';
 export const EXPORT_FORMAT_PORTABLE_V3 = 'keyping-export-v3';
+export const EXPORT_FORMAT_PORTABLE_V4 = 'keyping-export-v4';
 export const EXPORT_FORMAT_NATIVE = 'keyping-export-v1';
 export const EXPORT_FORMAT_NATIVE_V2 = 'keyping-export-native-v2';
-const PORTABLE_FORMATS = [EXPORT_FORMAT_PORTABLE, EXPORT_FORMAT_PORTABLE_V3];
+export const PORTABLE_FORMATS = [EXPORT_FORMAT_PORTABLE, EXPORT_FORMAT_PORTABLE_V3, EXPORT_FORMAT_PORTABLE_V4];
 const NATIVE_FORMATS = [EXPORT_FORMAT_NATIVE, EXPORT_FORMAT_NATIVE_V2];
 export const EXPORT_EXTENSION_PORTABLE = '.kpenc';
 export const EXPORT_EXTENSION_NATIVE = '.keyping';
@@ -39,7 +47,17 @@ export const GCM_IV_LEN = 12;
 export const GCM_TAG_LEN = 16;
 export const MAX_IMPORT_ENTRIES = 50_000;
 
-export type MasterExportPayload = { format: string; enc: 'master'; iterations: number; salt: string; data: string };
+export type MasterExportPayload = {
+  format: string;
+  enc: 'master';
+  /** Solo v2/v3 (PBKDF2). */
+  iterations?: number;
+  /** v4. */
+  kdf?: typeof KDF_ARGON2ID;
+  argon2?: Argon2Params;
+  salt: string;
+  data: string;
+};
 
 export type ImportClassification =
   | { kind: 'master'; payload: MasterExportPayload }
@@ -54,6 +72,7 @@ export function usesV2Features(data: Pick<VaultData, 'entries' | 'templates' | '
   return data.entries.some(e => V2_ENTRY_KEYS.some(k => e[k] !== undefined && e[k] !== false));
 }
 
+/** Formato PBKDF2 que correspondería a estos datos (los archivos nuevos son siempre v4). */
 export function portableFormatFor(data: Pick<VaultData, 'entries' | 'templates' | 'attachments' | 'folders'>): string {
   return usesV2Features(data) ? EXPORT_FORMAT_PORTABLE_V3 : EXPORT_FORMAT_PORTABLE;
 }
@@ -70,6 +89,12 @@ export function assertMasterPayload(parsed: any): MasterExportPayload {
     (parsed.iterations !== undefined && typeof parsed.iterations !== 'number')
   ) {
     throw new Error('invalid-import-file');
+  }
+  if (parsed.format === EXPORT_FORMAT_PORTABLE_V4 || parsed.kdf !== undefined) {
+    // Un KDF desconocido o con parámetros fuera de rango no se interpreta como PBKDF2.
+    const argon2 = parsed.kdf === KDF_ARGON2ID ? parseArgon2Params(parsed.argon2) : null;
+    if (!argon2 || parsed.format !== EXPORT_FORMAT_PORTABLE_V4) throw new Error('invalid-import-file');
+    return { format: EXPORT_FORMAT_PORTABLE_V4, enc: 'master', kdf: KDF_ARGON2ID, argon2, salt: parsed.salt, data: parsed.data };
   }
   return {
     format: parsed.format === EXPORT_FORMAT_PORTABLE_V3 ? EXPORT_FORMAT_PORTABLE_V3 : EXPORT_FORMAT_PORTABLE,
@@ -105,19 +130,34 @@ export function clampExportIterations(value: number | undefined): number {
   return Math.min(EXPORT_MAX_ITER, Math.max(EXPORT_MIN_ITER, Math.round(value || EXPORT_PBKDF2_ITER)));
 }
 
-/** Cifra el JSON de la bóveda con la contraseña de exportación (lo mismo que el escritorio). */
+type ExportKdf = { iterations?: number; kdf?: typeof KDF_ARGON2ID; argon2?: Argon2Params };
+
+function exportKey(password: string, salt: Uint8Array, kdf: ExportKdf, crypto: CryptoProvider): Promise<Uint8Array> {
+  if (kdf.kdf === KDF_ARGON2ID && kdf.argon2) return argon2idKeyAsync(password, salt, kdf.argon2, 32);
+  return crypto.pbkdf2(password, salt, clampExportIterations(kdf.iterations), 32, 'sha256');
+}
+
+/** Cifra el JSON de la bóveda con la contraseña de exportación (formato v4, Argon2id). */
 export async function encryptMasterExport(
   plain: string,
   password: string,
   crypto: CryptoProvider
-): Promise<{ salt: string; iterations: number; data: string }> {
-  const iterations = EXPORT_PBKDF2_ITER;
+): Promise<MasterExportPayload> {
+  // Parámetros fijos (no los calibrados de este equipo): el archivo se abre también en el móvil.
+  const argon2 = { ...ARGON2_DEFAULT };
   const salt = crypto.randomBytes(EXPORT_SALT_LEN);
-  const key = await crypto.pbkdf2(password, salt, iterations, 32, 'sha256');
+  const key = await exportKey(password, salt, { kdf: KDF_ARGON2ID, argon2 }, crypto);
   try {
     const iv = crypto.randomBytes(GCM_IV_LEN);
     const { ciphertext, tag } = await crypto.aesGcmEncrypt(key, iv, utf8Encode(plain));
-    return { salt: toBase64(salt), iterations, data: toBase64(concatBytes(iv, tag, ciphertext)) };
+    return {
+      format: EXPORT_FORMAT_PORTABLE_V4,
+      enc: 'master',
+      kdf: KDF_ARGON2ID,
+      argon2,
+      salt: toBase64(salt),
+      data: toBase64(concatBytes(iv, tag, ciphertext))
+    };
   } finally {
     wipe(key);
   }
@@ -125,13 +165,12 @@ export async function encryptMasterExport(
 
 /** Descifra la parte `data`. Lanza con contraseña incorrecta, archivo truncado o manipulado. */
 export async function decryptMasterExport(
-  payload: { salt: string; iterations: number; data: string },
+  payload: ExportKdf & { salt: string; data: string },
   password: string,
   crypto: CryptoProvider
 ): Promise<string> {
   const salt = fromBase64(payload.salt);
-  const iterations = clampExportIterations(payload.iterations);
-  const key = await crypto.pbkdf2(password, salt, iterations, 32, 'sha256');
+  const key = await exportKey(password, salt, payload, crypto);
   try {
     const combined = fromBase64(payload.data);
     if (combined.length < 28) throw new Error('invalid-import-file');
@@ -145,7 +184,17 @@ export async function decryptMasterExport(
 }
 
 /** Texto exacto del archivo .kpenc (el escritorio escribe JSON.stringify(payload)). */
-export function serializeMasterExport(payload: { salt: string; iterations: number; data: string; format?: string }): string {
+export function serializeMasterExport(payload: ExportKdf & { salt: string; data: string; format?: string }): string {
+  if (payload.kdf === KDF_ARGON2ID && payload.argon2) {
+    return JSON.stringify({
+      format: EXPORT_FORMAT_PORTABLE_V4,
+      enc: 'master',
+      kdf: KDF_ARGON2ID,
+      argon2: payload.argon2,
+      salt: payload.salt,
+      data: payload.data
+    });
+  }
   return JSON.stringify({
     format: payload.format === EXPORT_FORMAT_PORTABLE_V3 ? EXPORT_FORMAT_PORTABLE_V3 : EXPORT_FORMAT_PORTABLE,
     enc: 'master',

@@ -87,7 +87,8 @@ test('mobile export imports in the desktop without differences', async () => {
   const res = await svc.exportVault('master', 'Clave-Exporta-Móvil-ñ', true);
   assert.equal(res.filename.endsWith('.kpenc'), true);
   const fileText = JSON.stringify(res.payload);
-  assert.deepEqual(Object.keys(JSON.parse(fileText)), ['format', 'enc', 'iterations', 'salt', 'data']);
+  assert.deepEqual(Object.keys(JSON.parse(fileText)), ['format', 'enc', 'kdf', 'argon2', 'salt', 'data']);
+  assert.equal(JSON.parse(fileText).format, 'keyping-export-v4');
   const mobileAll = await (svc as any).ops.entries();
 
   await withDesktopVault(async d => {

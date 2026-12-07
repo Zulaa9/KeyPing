@@ -100,3 +100,44 @@ test('nombre de adjunto: los nombres de dispositivo de Windows no se usan tal cu
   assert.equal(safeFileName('consola.txt'), 'consola.txt');
   assert.equal(safeFileName('x'.repeat(254) + '. '), 'x'.repeat(254));
 });
+
+test('exportación v4: Argon2id, y un KDF desconocido o rebajado no se acepta', async () => {
+  const { encryptMasterExport, decryptMasterExport, classifyImport, serializeMasterExport } = await import('../export-format');
+  const { webCrypto } = await import('../web-crypto');
+  const payload = await encryptMasterExport('{"entries":[]}', 'Clave-Exporta-1', webCrypto);
+  assert.equal(payload.format, 'keyping-export-v4');
+  assert.deepEqual(payload.argon2, { m: 65536, t: 2, p: 1 });
+  const text = serializeMasterExport(payload);
+  const back = classifyImport(text);
+  assert.equal(back.kind, 'master');
+  assert.equal(await decryptMasterExport((back as any).payload, 'Clave-Exporta-1', webCrypto), '{"entries":[]}');
+  await assert.rejects(decryptMasterExport((back as any).payload, 'Clave-Exporta-2', webCrypto));
+  const raw = JSON.parse(text);
+  for (const bad of [
+    { ...raw, kdf: 'scrypt' },
+    { ...raw, argon2: { m: 8, t: 1, p: 1 } },
+    { ...raw, argon2: undefined },
+    { ...raw, format: 'keyping-export-v2' },
+    { ...raw, kdf: undefined, iterations: 100000 }
+  ]) assert.throws(() => classifyImport(JSON.stringify(bad)), /invalid-import-file/);
+});
+
+test('Argon2id según el equipo: nunca menos de 64 MiB ni más del tope, en pasos de 32 MiB', async () => {
+  const { argon2ParamsFor, newVaultArgon2, enableArgon2Calibration, ARGON2_DEFAULT, ARGON2_MAX, parseArgon2Params } = await import('../kdf');
+  assert.deepEqual(argon2ParamsFor(15.6), ARGON2_DEFAULT, 'equipo normal (1 s con 64 MiB)');
+  assert.deepEqual(argon2ParamsFor(40), ARGON2_DEFAULT, 'equipo lento: no baja del mínimo');
+  assert.equal(argon2ParamsFor(7).m, 128 * 1024);
+  assert.equal(argon2ParamsFor(0.1).m, ARGON2_MAX.m);
+  for (const bad of [0, -1, NaN, Infinity]) assert.deepEqual(argon2ParamsFor(bad), ARGON2_DEFAULT);
+  assert.deepEqual(newVaultArgon2(), ARGON2_DEFAULT, 'apagada: valor por defecto');
+  enableArgon2Calibration();
+  try {
+    let clock = 0;
+    const fast = newVaultArgon2(() => (clock += 20)); // 20 ms por medida de 8 MiB -> 2,5 ms/MiB
+    assert.equal(fast.m, 256 * 1024);
+    assert.ok(parseArgon2Params(fast), 'lo elegido siempre se puede volver a leer');
+    assert.deepEqual(newVaultArgon2(() => (clock += 9999)), fast, 'se mide una sola vez');
+  } finally {
+    enableArgon2Calibration(false);
+  }
+});

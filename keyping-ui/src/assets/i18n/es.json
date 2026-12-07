@@ -478,6 +478,7 @@
   "dashboard.about.site": "Sitio web",
   "app.lock.authMissing": "Hay una bóveda en {{dir}}, pero falta su archivo de acceso (kp-auth.json). KeyPing no creará una contraseña nueva encima para no dejarla inservible. Restaura ese archivo desde una copia de seguridad.",
   "app.lock.vaultUnreadable": "La contraseña es correcta, pero el archivo de la bóveda está dañado o no se puede leer. KeyPing no lo modificará. Carpeta: {{dir}}",
+  "app.lock.newerVersion": "Esta bóveda la guardó una versión más nueva de KeyPing y esta no sabe abrirla. Actualiza KeyPing; tus datos no se han tocado.",
   "app.lock.unlockError": "No se pudo desbloquear por un error inesperado. Vuelve a intentarlo.",
   "settings.master.error.cooldown": "Demasiados intentos. Espera unos segundos antes de volver a probar.",
   "settings.master.error.failed": "No se pudo cambiar la contraseña. Tu bóveda sigue intacta con la contraseña actual.",

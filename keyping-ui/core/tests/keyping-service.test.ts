@@ -289,3 +289,75 @@ test('dos desbloqueos a la vez no dejan una clave en memoria distinta de la del 
   assert.deepEqual(await svc.authUnlock('Maestra-Vieja-123'), { ok: true });
   assert.deepEqual((await svc.listPasswords()).map((e: any) => e.label).sort(), ['Antigua', 'Nueva']);
 });
+
+test('bóveda de una versión más nueva: se dice que hay que actualizar y no cuenta como intento fallido', async () => {
+  const { svc, store } = service();
+  await svc.authSetup('Maestra-Movil-123');
+  await svc.sessionLock();
+  const auth = JSON.parse((await store.read(AUTH_FILE))!);
+  for (const future of [{ ...auth, kdf: 'argon3' }, { ...auth, argon2: { m: 4 * 1024 * 1024, t: 2, p: 1 } }]) {
+    await store.write(AUTH_FILE, JSON.stringify(future));
+    for (let i = 0; i < 8; i++) assert.deepEqual(await svc.authUnlock('Maestra-Movil-123'), { ok: false, reason: 'newer-version' });
+  }
+  // Rebajada por debajo del mínimo: archivo manipulado, no «versión nueva».
+  await store.write(AUTH_FILE, JSON.stringify({ ...auth, argon2: { m: 8, t: 1, p: 1 } }));
+  assert.notEqual((await svc.authUnlock('Maestra-Movil-123') as any).reason, 'newer-version');
+  await store.remove?.('kp-attempts.json');
+});
+
+test('huella: abre con la clave guardada, se cancela sin penalizar y se apaga al cambiar la contraseña', async () => {
+  const store = new MemoryStore();
+  const native: any = new FakeNative();
+  const bio = { stored: null as string | null, finger: true, disabled: 0 };
+  native.biometric = {
+    status: async () => ({ available: true, enabled: bio.stored !== null }),
+    enable: async (secret: string) => { if (!bio.finger) return false; bio.stored = secret; return true; },
+    unlock: async () => (bio.finger ? bio.stored : null),
+    disable: async () => { bio.stored = null; bio.disabled++; }
+  };
+  const svc = new KeypingService('android', store, webCrypto, native);
+  const prompt = { title: 't', cancel: 'c' };
+  assert.equal(await svc.biometricEnable(prompt), false, 'bloqueada: no se puede activar');
+  await svc.authSetup('Maestra-Movil-123');
+  await svc.savePassword('Secreto-Uno-1', 'Uno');
+  bio.disabled = 0;
+  bio.finger = false;
+  assert.equal(await svc.biometricEnable(prompt), false, 'sin huella no se guarda nada');
+  bio.finger = true;
+  assert.equal(await svc.biometricEnable(prompt), true);
+  assert.deepEqual(await svc.biometricStatus(), { available: true, enabled: true });
+  assert.equal(Buffer.from(bio.stored!, 'base64').length, 32);
+
+  await svc.sessionLock();
+  bio.finger = false;
+  for (let i = 0; i < 8; i++) assert.deepEqual(await svc.authUnlockBiometric(prompt), { ok: false, reason: 'cancelled' });
+  assert.deepEqual(await svc.listPasswords(), [], 'sigue bloqueada');
+  bio.finger = true;
+  assert.deepEqual(await svc.authUnlockBiometric(prompt), { ok: true });
+  assert.equal((await svc.listPasswords()).length, 1);
+
+  // Una clave guardada que no es la de la bóveda (manipulada o antigua) no abre nada y se descarta.
+  await svc.sessionLock();
+  const good = bio.stored!;
+  bio.stored = Buffer.alloc(32, 9).toString('base64');
+  assert.deepEqual(await svc.authUnlockBiometric(prompt), { ok: false, reason: 'biometric-stale' });
+  assert.equal(bio.stored, null);
+  assert.deepEqual(await svc.listPasswords(), []);
+
+  // Cambiar la contraseña maestra cambia la clave: la huella se apaga sola.
+  bio.stored = good;
+  assert.deepEqual(await svc.authUnlockBiometric(prompt), { ok: true });
+  assert.equal((await svc.authChange('Maestra-Movil-123', 'Nueva-Maestra-456')).ok, true);
+  assert.equal(bio.stored, null);
+  await svc.sessionLock();
+  assert.deepEqual(await svc.authUnlockBiometric(prompt), { ok: false, reason: 'cancelled' });
+  assert.deepEqual(await svc.authUnlock('Nueva-Maestra-456'), { ok: true });
+
+  // Un bloqueo mientras el diálogo de la huella está abierto deja la sesión cerrada.
+  assert.equal(await svc.biometricEnable(prompt), true);
+  await svc.sessionLock();
+  const pending = svc.authUnlockBiometric(prompt);
+  svc.lockNow(true);
+  assert.deepEqual(await pending, { ok: false, reason: 'error' });
+  assert.deepEqual(await svc.listPasswords(), []);
+});
