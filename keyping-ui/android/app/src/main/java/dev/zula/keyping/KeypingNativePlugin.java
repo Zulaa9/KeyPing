@@ -54,6 +54,7 @@ public class KeypingNativePlugin extends Plugin {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable pendingClear;
+    private DeviceSeal seal;
     private String pendingSaveData;
 
     private SharedPreferences prefs() {
@@ -74,6 +75,7 @@ public class KeypingNativePlugin extends Plugin {
             // Sin acceso al portapapeles en este momento: se reintenta en la próxima copia o arranque.
         }
         clearExportCache();
+        sealExistingFiles();
     }
 
     private void clearExportCache() {
@@ -108,9 +110,44 @@ public class KeypingNativePlugin extends Plugin {
 
     private File dataFile(String name) throws IOException {
         if (name == null || !SAFE_NAME.matcher(name).matches()) throw new IOException("invalid-name");
+        // La clave del dispositivo es solo del sello: la app web no la lee ni la escribe.
+        if (DeviceSeal.WRAPPED_KEY_FILE.equals(name) || name.endsWith(".tmp")) throw new IOException("invalid-name");
+        return new File(dataDir(), name);
+    }
+
+    private File dataDir() throws IOException {
         File dir = new File(getContext().getFilesDir(), DATA_DIR);
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("mkdir-failed");
-        return new File(dir, name);
+        return dir;
+    }
+
+    private synchronized DeviceSeal seal() throws IOException {
+        if (seal == null) seal = new DeviceSeal(getContext(), dataDir());
+        return seal;
+    }
+
+    /**
+     * Los archivos que dejó una versión anterior (sin sello) se sellan al arrancar. Si alguno falla se queda
+     * como estaba: se sigue pudiendo leer y se sellará la próxima vez que la app lo escriba.
+     */
+    private void sealExistingFiles() {
+        try {
+            File[] files = dataDir().listFiles();
+            if (files == null) return;
+            for (File f : files) {
+                String name = f.getName();
+                if (!f.isFile() || DeviceSeal.WRAPPED_KEY_FILE.equals(name) || !SAFE_NAME.matcher(name).matches()) continue;
+                if (name.endsWith(".tmp")) { f.delete(); continue; } // resto de una escritura interrumpida
+                try {
+                    byte[] content = DeviceSeal.readAll(f);
+                    if (!DeviceSeal.isSealed(content)) DeviceSeal.writeAtomic(f, seal().seal(name, content));
+                } catch (Exception ignored) {
+                    // Se deja sin tocar.
+                }
+            }
+        } catch (Exception ignored) {
+            // Sin carpeta de datos todavía: nada que sellar.
+        }
     }
 
     @PluginMethod
@@ -121,11 +158,13 @@ public class KeypingNativePlugin extends Plugin {
             if (!f.exists()) {
                 ret.put("data", JSObject.NULL);
             } else {
-                try (InputStream in = new FileInputStream(f)) {
-                    ret.put("data", new String(readAll(in), StandardCharsets.UTF_8));
-                }
+                ret.put("data", new String(seal().open(f.getName(), DeviceSeal.readAll(f)), StandardCharsets.UTF_8));
             }
             call.resolve(ret);
+        } catch (java.security.GeneralSecurityException e) {
+            // El archivo existe pero no se puede abrir con la clave de este dispositivo. Nunca se contesta
+            // «no hay datos»: la app ofrecería crear una bóveda nueva encima.
+            call.reject("device-key-error");
         } catch (Exception e) {
             call.reject("read-error");
         }
@@ -137,15 +176,7 @@ public class KeypingNativePlugin extends Plugin {
         try {
             File f = dataFile(call.getString("name"));
             String data = call.getString("data", "");
-            File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
-            try (FileOutputStream out = new FileOutputStream(tmp)) {
-                out.write(data.getBytes(StandardCharsets.UTF_8));
-                out.getFD().sync();
-            }
-            if (!tmp.renameTo(f)) {
-                tmp.delete();
-                throw new IOException("rename-failed");
-            }
+            DeviceSeal.writeAtomic(f, seal().seal(f.getName(), data.getBytes(StandardCharsets.UTF_8)));
             call.resolve();
         } catch (Exception e) {
             call.reject("write-error");

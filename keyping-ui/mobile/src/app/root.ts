@@ -19,6 +19,9 @@ import { ExportScreen, GeneratorScreen, ImportScreen, MasterScreen, SettingsScre
   template: `
   @switch (store.phase()) {
     @case ('loading') { <div class="splash"><img src="logo.png" alt="" width="72" height="72"></div> }
+    @case ('unreadable') {
+      <div class="splash"><img src="logo.png" alt="" width="72" height="72"><p class="unreadable" role="alert">{{ i18n.t('storage.unreadable') }}</p></div>
+    }
     @case ('setup') { <kp-setup/> }
     @case ('locked') { <kp-unlock/> }
     @case ('unlocked') {

@@ -19,3 +19,21 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# KeyPing: Capacitor llama a los plugins por reflexión (nombre de la clase y métodos anotados), así que R8 no
+# puede renombrarlos ni quitarlos.
+-keep public class * extends com.getcapacitor.Plugin
+-keep @com.getcapacitor.annotation.CapacitorPlugin public class * {
+    @com.getcapacitor.PluginMethod public <methods>;
+    @com.getcapacitor.annotation.ActivityCallback <methods>;
+    @com.getcapacitor.annotation.PermissionCallback <methods>;
+}
+-keepattributes *Annotation*
+-keep class com.getcapacitor.** { *; }
+-keep class dev.zula.keyping.KeypingWebView { *; }
+# Sin trazas de registro en la app publicada.
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}

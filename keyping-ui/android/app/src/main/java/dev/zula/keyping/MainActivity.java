@@ -18,7 +18,15 @@ public class MainActivity extends BridgeActivity {
         // pantalla, y la vista de apps recientes muestra la ventana en blanco.
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
         // Android 12+: ninguna otra app puede dibujar ventanas superpuestas encima de KeyPing (tapjacking).
-        if (Build.VERSION.SDK_INT >= 31) getWindow().setHideOverlayWindows(true);
+        // Necesita el permiso HIDE_OVERLAY_WINDOWS del manifiesto; si el sistema lo negara, la app arranca igual
+        // (queda la protección de filterTouchesWhenObscured).
+        if (Build.VERSION.SDK_INT >= 31) {
+            try {
+                getWindow().setHideOverlayWindows(true);
+            } catch (SecurityException ignored) {
+                // Sin el permiso: se sigue sin esta protección.
+            }
+        }
         // El autorrelleno del sistema no participa: podría ofrecer guardar la contraseña maestra en otro gestor.
         if (Build.VERSION.SDK_INT >= 26) {
             getWindow().getDecorView().setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);

@@ -50,8 +50,10 @@ android {
         }
         release {
             if (kpCanSign) signingConfig signingConfigs.release
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            // R8: quita el código que no se usa y acorta los nombres (menos superficie y un APK más pequeño).
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
         // Uso personal antes de publicarla (./gradlew assembleUso): la app normal (dev.zula.keyping, «KeyPing»)
         // con la configuración de release, NO depurable. Antes era la build de depuración con -PkeypingUso, y con
@@ -63,6 +65,9 @@ android {
             debuggable false
             signingConfig kpCanSign ? signingConfigs.release : signingConfigs.debug
             matchingFallbacks = ['release']
+            // Para probar esta misma compilación (minificada, no depurable) sin tocar la app instalada ni sus
+            // datos: ./gradlew assembleUso -PkeypingSufijo=.r8 la instala como otra app, con datos propios.
+            if (project.hasProperty('keypingSufijo')) applicationIdSuffix project.property('keypingSufijo')
         }
     }
 }
