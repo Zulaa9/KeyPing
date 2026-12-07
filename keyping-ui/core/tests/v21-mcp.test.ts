@@ -101,7 +101,8 @@ test('MCP: cada cambio pasa por la confirmación y, si se rechaza, no toca nada'
   assert.equal(upd.isError, undefined, text(upd));
   const bad = await callTool(s.api, 'keyping_update_credential', { entryId: meta.id, credentialId: field.id, env: '1-mal' });
   assert.equal(bad.isError, true);
-  assert.equal(s.asked.length, 6);
+  // Lo que no es válido se rechaza antes de preguntar: la persona no llega a ver esa confirmación.
+  assert.equal(s.asked.length, 5);
 
   const active = (await s.ops.entries()).filter(e => e.active !== false);
   const byId = new Map(active.map(e => [e.id, e]));

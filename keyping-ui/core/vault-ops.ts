@@ -34,6 +34,7 @@ import {
   entryKind,
   isPasswordEntry,
   optText,
+  safeFileName,
   pruneAttachments,
   validateSecretForKind
 } from './vault-model';
@@ -452,7 +453,7 @@ export class VaultOps {
   // ---- Adjuntos (cifrados con el resto de la bóveda) ----
 
   async addAttachment(entryId: string, input: NewAttachment): Promise<AttachmentMeta> {
-    const name = (optText(input?.name, 255) || '').trim();
+    const name = safeFileName(input?.name);
     if (!name) throw new Error('attachment-invalid');
     if (typeof input.dataBase64 !== 'string') throw new Error('attachment-invalid');
     let bytes: Uint8Array;
@@ -505,7 +506,7 @@ export class VaultOps {
   }
 
   async renameAttachment(entryId: string, attachmentId: string, nameInput: string): Promise<boolean> {
-    const name = (optText(nameInput, 255) || '').trim();
+    const name = safeFileName(nameInput);
     if (!name) throw new Error('attachment-invalid');
     return this.deps.lock(async () => {
       const vault = await this.deps.load();
@@ -682,8 +683,9 @@ export class VaultOps {
     if (!Array.isArray(entries)) throw new Error('invalid-import-file');
     return this.deps.lock(async () => {
       const hash = await this.deps.hasher();
-      const { map, blobs } = this.importAttachmentMap(extras.attachments, true);
+      const { map, blobs, facts } = this.importAttachmentMap(extras.attachments, true);
       const mapped = mapImportedEntries(limitImport(entries), hash, () => this.deps.uuid(), { keepIds: true, attachmentIdMap: map }, () => this.now());
+      applyAttachmentFacts(mapped, facts);
       const vault: VaultData = { entries: mapped, hashVersion: HASH_VERSION, schemaVersion: SCHEMA_VERSION };
       if (extras.folders?.length) createFoldersFrom(vault, extras.folders);
       const templates = sanitizeTemplates(extras.templates, () => this.deps.uuid());
@@ -702,8 +704,9 @@ export class VaultOps {
     return this.deps.lock(async () => {
       const hash = await this.deps.hasher();
       const vault = await this.deps.load();
-      const { map, blobs } = this.importAttachmentMap(extras.attachments, false);
+      const { map, blobs, facts } = this.importAttachmentMap(extras.attachments, false);
       const mapped = mapImportedEntries(limitImport(entries), hash, () => this.deps.uuid(), { keepIds: false, attachmentIdMap: map }, () => this.now());
+      applyAttachmentFacts(mapped, facts);
       vault.entries.push(...mapped);
       if (!vault.hashVersion) vault.hashVersion = HASH_VERSION;
       vault.schemaVersion = SCHEMA_VERSION;
@@ -726,23 +729,39 @@ export class VaultOps {
    * Prepara los adjuntos de una importación: valida cada contenido y, al fusionar, les da ids nuevos
    * para no chocar con los de la bóveda. Los que superan el límite por archivo se descartan.
    */
-  private importAttachmentMap(input: Record<string, string> | undefined, keepIds: boolean): { map: Map<string, string>; blobs: Record<string, string> } {
+  private importAttachmentMap(input: Record<string, string> | undefined, keepIds: boolean): { map: Map<string, string>; blobs: Record<string, string>; facts: Map<string, AttachmentFacts> } {
     const map = new Map<string, string>();
     const blobs: Record<string, string> = {};
+    const facts = new Map<string, AttachmentFacts>();
     for (const [id, b64] of Object.entries(input || {})) {
-      if (typeof b64 !== 'string' || !/^[A-Za-z0-9-]{8,128}$/.test(id)) continue;
-      let size: number;
+      if (typeof b64 !== 'string' || !/^[A-Za-z0-9-]{8,128}$/.test(id) || id in Object.prototype) continue;
+      let bytes: Uint8Array;
       try {
-        size = fromBase64(b64).length;
+        bytes = fromBase64(b64);
       } catch {
         continue;
       }
-      if (size > MAX_ATTACHMENT_BYTES) continue;
+      if (bytes.length > MAX_ATTACHMENT_BYTES) continue;
       const newId = keepIds ? id : this.deps.uuid();
       map.set(id, newId);
-      blobs[newId] = b64;
+      // Se guarda recodificado (no la cadena del archivo, que podía llevar relleno ajeno al alfabeto y saltarse
+      // así el límite por adjunto) y con el tamaño y la huella calculados aquí, no los que diga el archivo.
+      blobs[newId] = toBase64(bytes);
+      facts.set(newId, { size: bytes.length, sha256: toHex(sha256(bytes)) });
     }
-    return { map, blobs };
+    return { map, blobs, facts };
+  }
+}
+
+type AttachmentFacts = { size: number; sha256: string };
+
+/** Tamaño y huella reales de cada adjunto importado: los del archivo no son de fiar (ni obligatorios). */
+function applyAttachmentFacts(entries: VaultEntry[], facts: Map<string, AttachmentFacts>): void {
+  for (const e of entries) {
+    for (const a of e.attachments || []) {
+      const f = facts.get(a.id);
+      if (f) { a.size = f.size; a.sha256 = f.sha256; }
+    }
   }
 }
 

@@ -2,7 +2,6 @@
 // Base64 estándar con relleno, como Buffer#toString('base64') en el escritorio.
 
 const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-const B64_INDEX: Record<string, number> = Object.fromEntries([...B64].map((c, i) => [c, i]));
 
 export function utf8Encode(text: string): Uint8Array {
   return new TextEncoder().encode(text);
@@ -43,22 +42,43 @@ export function toBase64(bytes: Uint8Array): string {
  * se detiene en el primer '='.
  */
 export function fromBase64(text: string): Uint8Array {
-  const clean: number[] = [];
-  for (const ch of text) {
-    if (ch === '=') break;
-    const c = ch === '-' ? '+' : ch === '_' ? '/' : ch;
-    const v = B64_INDEX[c];
-    if (v !== undefined) clean.push(v);
+  // Arrays tipados de tamaño conocido: un archivo de 25 MB no debe convertirse en decenas de millones de
+  // números sueltos (agotaba la memoria del WebView en el móvil).
+  const clean = new Uint8Array(text.length);
+  let n = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code === 61) break; // '='
+    const v = code < 128 ? B64_CODES[code] : 255;
+    if (v !== 255) clean[n++] = v;
   }
-  const out: number[] = [];
-  for (let i = 0; i + 1 < clean.length; i += 4) {
-    const n = (clean[i] << 18) | (clean[i + 1] << 12) | ((clean[i + 2] ?? 0) << 6) | (clean[i + 3] ?? 0);
-    out.push((n >> 16) & 255);
-    if (i + 2 < clean.length) out.push((n >> 8) & 255);
-    if (i + 3 < clean.length) out.push(n & 255);
+  const full = Math.floor(n / 4);
+  const rem = n % 4;
+  const out = new Uint8Array(full * 3 + (rem === 2 ? 1 : rem === 3 ? 2 : 0));
+  let o = 0;
+  let i = 0;
+  for (; i + 3 < n; i += 4) {
+    const w = (clean[i] << 18) | (clean[i + 1] << 12) | (clean[i + 2] << 6) | clean[i + 3];
+    out[o++] = (w >> 16) & 255;
+    out[o++] = (w >> 8) & 255;
+    out[o++] = w & 255;
   }
-  return Uint8Array.from(out);
+  if (rem >= 2) {
+    const w = (clean[i] << 18) | (clean[i + 1] << 12) | ((rem === 3 ? clean[i + 2] : 0) << 6);
+    out[o++] = (w >> 16) & 255;
+    if (rem === 3) out[o++] = (w >> 8) & 255;
+  }
+  return out;
 }
+
+// Código de carácter -> valor de 6 bits (255 = fuera del alfabeto). Admite también base64url.
+const B64_CODES: Uint8Array = (() => {
+  const t = new Uint8Array(128).fill(255);
+  for (let i = 0; i < B64.length; i++) t[B64.charCodeAt(i)] = i;
+  t['-'.charCodeAt(0)] = 62;
+  t['_'.charCodeAt(0)] = 63;
+  return t;
+})();
 
 export function toHex(bytes: Uint8Array): string {
   let out = '';

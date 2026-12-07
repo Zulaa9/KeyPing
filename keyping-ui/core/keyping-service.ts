@@ -73,6 +73,8 @@ export type NativeServices = {
   clearClipboardIfOwned(): Promise<void>;
   /** Abre un enlace http(s) ya validado en el navegador del sistema. */
   openExternal(href: string): Promise<boolean>;
+  /** Reloj monótono del dispositivo (opcional): hace que el retardo por intentos no dependa de la hora del sistema. */
+  monotonicClock?: () => { t: number; boot: number } | null;
 };
 
 export type AuthResult =
@@ -90,11 +92,11 @@ function asId(value: unknown): string {
   return value;
 }
 
+// Vista previa de una importación: solo los campos públicos conocidos (lista blanca). Antes se devolvía
+// cualquier clave desconocida del archivo, y uno hostil podía llenar la interfaz de datos arbitrarios.
 function previewEntry(e: ImportEntry): Record<string, unknown> {
-  const { secret, password, pwd, hash, normalized, customFields, ...rest } = e as any;
-  void secret; void password; void pwd; void hash; void normalized;
-  if (Array.isArray(customFields)) rest.customFields = publicFields(customFields.filter((f: any) => f && typeof f === 'object'));
-  return rest;
+  const src: any = e && typeof e === 'object' ? e : {};
+  return toPublic({ ...src, customFields: Array.isArray(src.customFields) ? src.customFields.filter((f: any) => f && typeof f === 'object') : undefined }, true);
 }
 
 function computeStatus(issues: VaultIntegrityIssue[]): VaultIntegrityStatus {
@@ -125,7 +127,7 @@ export class KeypingService {
     this.attempts = new AttemptGuard({
       read: () => store.read(ATTEMPTS_FILE),
       write: data => store.write(ATTEMPTS_FILE, data)
-    }, now);
+    }, now, () => native.monotonicClock?.() ?? null);
     this.ready = this.attempts.load();
     this.ops = new VaultOps({
       load: () => this.loadVault(),

@@ -188,7 +188,9 @@ export function parseEnvText(text: string): EnvPair[] {
   const lines = src.split('\n');
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
-    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*[=:]\s?(.*)$/.exec(raw);
+    // El nombre debe ser una variable de entorno válida (la misma regla que al guardar y exportar, máx. 128):
+    // «MI-VAR» o «a.b» no lo son y, guardadas, dejaban una credencial que ya no se podía editar.
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]{0,127})\s*[=:]\s?(.*)$/.exec(raw);
     if (!m || /^\s*#/.test(raw)) continue;
     const name = m[1];
     let rest = m[2];
@@ -211,7 +213,13 @@ export function parseEnvText(text: string): EnvPair[] {
       out.push({ name, value, line: startLine + 1 });
       continue;
     }
-    value = rest.replace(/\s+#.*$/, '').trim();
+    // Comentario al final: primer « #» precedido de espacio. Búsqueda lineal: la expresión /\s+#.*$/
+    // era cuadrática con líneas llenas de espacios y congelaba la app con un .env malicioso.
+    let cut = -1;
+    for (let k = rest.indexOf('#'); k >= 0; k = rest.indexOf('#', k + 1)) {
+      if (k > 0 && /\s/.test(rest[k - 1])) { cut = k; break; }
+    }
+    value = (cut >= 0 ? rest.slice(0, cut) : rest).trim();
     out.push({ name, value, line: i + 1 });
   }
   return out;

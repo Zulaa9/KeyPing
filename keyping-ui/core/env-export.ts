@@ -67,18 +67,20 @@ export function collectEnvLines(entries: VaultEntry[], scopeInput: EnvScope | st
  * deshace `\"` ni `\\` dentro de comillas dobles, así que no se escapa nada: se elige un tipo de
  * comillas que deje el valor literal. Devuelve null si ningún tipo sirve (no se puede exportar tal cual).
  *  - sin espacios ni caracteres especiales: tal cual;
- *  - comillas simples o invertidas: literales, admiten saltos de línea reales;
- *  - comillas dobles: solo sin `"` ni `\` (dotenv convierte `\n` en salto de línea).
- * Un retorno de carro se pierde en cualquier caso (dotenv normaliza los finales de línea).
+ *  - comillas simples: literales, admiten saltos de línea reales;
+ *  - comillas dobles: solo sin `"`, `\`, `$` ni comilla invertida (dotenv convierte `\n` en salto de línea).
+ * Nunca se usan comillas invertidas, y entre comillas dobles no se admite `$` ni comilla invertida: quien
+ * cargue el archivo con una shell (`source .env`) ejecutaría lo que hubiera dentro. Un valor que solo
+ * cabría así se omite. Tampoco se admite el carácter nulo, y un retorno de carro se pierde en cualquier
+ * caso (dotenv normaliza los finales de línea).
  */
 export function envQuote(value: string): string | null {
-  if (value.includes('\r')) return null;
+  if (value.includes('\r') || value.includes('\0')) return null;
   if (/^[A-Za-z0-9_\-.:/@+=,]*$/.test(value)) return value;
-  // dotenv toma `\'` o `\`` como comilla escapada: con una barra final el valor se saldría de las comillas.
+  // dotenv toma `\'` como comilla escapada: con una barra final el valor se saldría de las comillas.
   const endsWithBackslash = value.endsWith('\\');
   if (!endsWithBackslash && !value.includes("'")) return `'${value}'`;
-  if (!endsWithBackslash && !value.includes('`')) return '`' + value + '`';
-  if (!value.includes('"') && !value.includes('\\')) return `"${value}"`;
+  if (!/["\\$`]/.test(value)) return `"${value}"`;
   return null;
 }
 

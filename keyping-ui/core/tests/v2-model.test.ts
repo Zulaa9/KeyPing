@@ -58,7 +58,11 @@ test('.env: comillas y duplicados', () => {
   assert.equal(envQuote('sk_live_123-abc'), 'sk_live_123-abc');
   assert.equal(envQuote('a b"c'), "'a b\"c'");
   assert.equal(envQuote('l1\nl2'), "'l1\nl2'");
-  assert.equal(envQuote("it's"), '`it\'s`');
+  assert.equal(envQuote("it's"), '"it\'s"');
+  // Nunca comillas invertidas: en un shell que haga `source` del archivo ejecutarían órdenes.
+  assert.equal(envQuote("a'b$(id)"), null);
+  assert.equal(envQuote("a'b`id`"), null);
+  assert.equal(envQuote('a\0b'), null);
   assert.equal(envQuote('a\r\nb'), null);
   const out = formatEnv([
     { name: 'A', value: '1', entryId: 'x', source: 'secret' },

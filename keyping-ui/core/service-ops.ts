@@ -2,7 +2,7 @@
 // reparte solo entre las fichas de cada servicio. Funciones puras sobre VaultData: el bloqueo, el hash
 // con clave y el guardado los pone VaultOps.
 import type { CredentialRole, CustomField, VaultData, VaultEntry } from './types';
-import { buildIndexes, classMask, entryKind, MAX_CUSTOM_FIELDS, MAX_FIELD_VALUE_LENGTH, sanitizeEnvironment, sanitizeProjects, sanitizeTags } from './vault-model';
+import { buildIndexes, classMask, entryKind, MAX_CUSTOM_FIELDS, MAX_FIELD_NAME_LENGTH, MAX_FIELD_VALUE_LENGTH, sanitizeEnvironment, sanitizeProjects, sanitizeTags } from './vault-model';
 import { normalizePattern } from './similarity';
 import { catalogService, classifyEnvVar, parseEnvText, type EnvClassification } from './service-catalog';
 
@@ -326,7 +326,7 @@ export function applyEnvImport(vault: VaultData, text: string, opts: EnvImportOp
       result.updated++;
     } else {
       if (fields.length >= MAX_CUSTOM_FIELDS) { result.skipped++; continue; }
-      const f: CustomField = { id: deps.uuid(), name: r.cls.fieldName, type: r.cls.type, value: r.pair.value, role: r.cls.role, env: r.pair.name };
+      const f: CustomField = { id: deps.uuid(), name: r.cls.fieldName.slice(0, MAX_FIELD_NAME_LENGTH), type: r.cls.type, value: r.pair.value, role: r.cls.role, env: r.pair.name };
       if (r.environment) f.environment = r.environment;
       fields.push(f);
       result.added++;
