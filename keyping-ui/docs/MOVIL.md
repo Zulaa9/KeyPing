@@ -67,15 +67,18 @@ pierda si el sistema cierra o bloquea la app mientras se está en el navegador.
 
 ## 3. Formato de exportación (portabilidad)
 
-El único formato portable es **v2 `.kpenc`**, idéntico en escritorio 1.3.1 y en móvil (no se ha cambiado nada):
+El formato portable es el `.kpenc`, idéntico en escritorio y en móvil. Desde la 2.1 se escribe **v4** (Argon2id):
 
 ```json
-{ "format": "keyping-export-v2", "enc": "master", "iterations": 600000,
+{ "format": "keyping-export-v4", "enc": "master", "kdf": "argon2id", "argon2": { "m": 65536, "t": 2, "p": 1 },
   "salt": "<base64, 16 bytes>", "data": "<base64: iv(12) || tag(16) || ciphertext>" }
 ```
 
-- Clave: PBKDF2-HMAC-SHA256 sobre la contraseña de exportación (UTF-8), 32 bytes, `iterations` del fichero
-  (se aceptan 100 000–2 000 000). Cifrado AES-256-GCM.
+- Clave: Argon2id sobre la contraseña de exportación (UTF-8), 32 bytes, con los parámetros del fichero (se
+  rechazan por debajo del mínimo o por encima del tope de `core/kdf.ts`). Cifrado AES-256-GCM. Un archivo
+  exportado se puede atacar sin límite de intentos: por eso usa lo mismo que la bóveda.
+- Se siguen importando los v2 y v3 de versiones anteriores (`iterations`, PBKDF2-HMAC-SHA256, 100 000–2 000 000).
+  La 2.0 y la 1.3.1 rechazan un v4 por el nombre del formato.
 - Texto claro: `JSON.stringify({ entries, hashVersion })`. Los `hash` de las entradas se recalculan al importar con
   la clave HMAC de cada dispositivo, así que no hace falta compartir secretos de la bóveda.
 - La bóveda interna: `kp-auth.json` (desde la 2.1, Argon2id con 64 MiB y 2 pasadas, sal de 32 bytes; las bóvedas
@@ -84,6 +87,13 @@ El único formato portable es **v2 `.kpenc`**, idéntico en escritorio 1.3.1 y e
   sellados además con una clave del Keystore que no sale del teléfono (`DeviceSeal.java`): una copia de esos
   archivos no sirve en otro dispositivo. Para pasar los datos a otro teléfono se usa la exportación `.kpenc`.
   Si el Keystore perdiera la clave, la app muestra un aviso y no ofrece crear otra bóveda encima.
+- **Desbloqueo con huella** (Android, opcional, apagado por defecto; `BiometricVault.java`): al activarlo en
+  Ajustes, la clave de la sesión se cifra con otra clave del Keystore que exige biometría fuerte en cada uso (sin
+  periodo de gracia ni PIN) y que queda invalidada al registrar una huella nueva. Se apaga sola al cambiar la
+  contraseña maestra (la clave cambia). La contraseña maestra sigue siendo necesaria en esos casos y para llevar
+  los datos a otro dispositivo. Probado en el Nothing Phone con huella real: activar, arranque en frío y abrir.
+- **iOS**: `ios/` es solo el proyecto de Capacitor; no hay plugin nativo `KeypingNative` para iOS, así que la app
+  no funciona allí todavía (ni almacenamiento, ni sello, ni huella).
 - Errores distinguidos: contraseña incorrecta, fichero truncado, manipulado (etiqueta GCM), formato desconocido y
   exportación nativa no portable (`import-native-key-mismatch`).
 

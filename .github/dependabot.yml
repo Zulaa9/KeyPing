@@ -1,0 +1,38 @@
+# Las acciones van fijadas por SHA y las dependencias por package-lock: sin esto no se actualizarían nunca.
+# Una vez por semana, agrupadas para no llenar el repositorio de PR sueltos. Las de seguridad llegan aparte.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      acciones:
+        patterns: ['*']
+
+  - package-ecosystem: npm
+    directory: /keyping-ui
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      menores:
+        update-types: [minor, patch]
+
+  - package-ecosystem: npm
+    directory: /site
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      menores:
+        update-types: [minor, patch]
+
+  - package-ecosystem: gradle
+    directory: /keyping-ui/android
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      gradle:
+        patterns: ['*']
