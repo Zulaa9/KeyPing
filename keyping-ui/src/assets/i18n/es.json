@@ -1,7 +1,7 @@
 {
   "app.lock.titleLocked": "Desbloquear",
   "app.lock.titleUnset": "Configura tu contraseña maestra",
-  "app.lock.subtitle": "La llave se deriva de tu contraseña con PBKDF2 y la bóveda se guarda cifrada con AES-256-GCM en este equipo. Autobloqueo por inactividad.",
+  "app.lock.subtitle": "La llave se deriva de tu contraseña con Argon2id y la bóveda se guarda cifrada con AES-256-GCM en este equipo. Autobloqueo por inactividad.",
   "app.lock.masterLabel": "Contraseña maestra",
   "app.lock.enterLabel": "Introduce tu contraseña",
   "app.lock.confirmLabel": "Confirmar contraseña",

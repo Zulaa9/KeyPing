@@ -39,6 +39,9 @@ con «Importar .env», que clasifica las variables en el propio equipo).
   ocupe el nombre de la tubería no lo recibe.
 - La conexión solo está abierta con la bóveda desbloqueada: al bloquear se cierra y el token se borra. El ajuste
   va sellado con la clave de la sesión; cambiarlo a mano en el archivo de ajustes no la activa.
+- En Windows, Electron escribe una línea en blanco por la salida estándar al arrancar el puente, antes del primer
+  mensaje. Los clientes MCP (probado con el SDK oficial, el que usan Claude Desktop y Claude Code) la descartan y
+  siguen; no se puede evitar desde la app.
 - Con KeyPing bloqueado, Claude no ve nada. Cada cambio abre un cuadro nativo «Permitir / No permitir» y, si se
   rechaza, no se toca la bóveda.
 

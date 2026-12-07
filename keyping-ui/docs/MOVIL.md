@@ -78,8 +78,12 @@ El único formato portable es **v2 `.kpenc`**, idéntico en escritorio 1.3.1 y e
   (se aceptan 100 000–2 000 000). Cifrado AES-256-GCM.
 - Texto claro: `JSON.stringify({ entries, hashVersion })`. Los `hash` de las entradas se recalculan al importar con
   la clave HMAC de cada dispositivo, así que no hace falta compartir secretos de la bóveda.
-- La bóveda interna sigue igual: `kp-auth.json` (PBKDF2-HMAC-SHA512, 600 000 iteraciones, sal 32 bytes),
-  `keyping-vault` AES-256-GCM, `kp-hash` HMAC. En móvil van en el almacenamiento privado de la app.
+- La bóveda interna: `kp-auth.json` (desde la 2.1, Argon2id con 64 MiB y 2 pasadas, sal de 32 bytes; las bóvedas
+  anteriores, PBKDF2-HMAC-SHA512 con 600 000 iteraciones, se migran solas al desbloquear),
+  `keyping-vault` AES-256-GCM, `kp-hash` HMAC. En móvil van en el almacenamiento privado de la app y, en Android,
+  sellados además con una clave del Keystore que no sale del teléfono (`DeviceSeal.java`): una copia de esos
+  archivos no sirve en otro dispositivo. Para pasar los datos a otro teléfono se usa la exportación `.kpenc`.
+  Si el Keystore perdiera la clave, la app muestra un aviso y no ofrece crear otra bóveda encima.
 - Errores distinguidos: contraseña incorrecta, fichero truncado, manipulado (etiqueta GCM), formato desconocido y
   exportación nativa no portable (`import-native-key-mismatch`).
 
@@ -111,7 +115,8 @@ El único formato portable es **v2 `.kpenc`**, idéntico en escritorio 1.3.1 y e
 5. Segundo plano → bloqueada; en recientes, miniatura oculta; capturas negras (FLAG_SECURE).
 6. Exportar con «Guardar» y con «Compartir»; importar ese fichero en el escritorio 1.3.1.
 7. `dumpsys package dev.zula.keyping` sin permiso INTERNET; copia de seguridad en la nube desactivada.
-8. Rendimiento de PBKDF2 600 000 en el móvil (desbloqueo e importación).
+8. Rendimiento de Argon2id (64 MiB, 2 pasadas) en el desbloqueo y de PBKDF2 600 000 en la importación. En un
+   Nothing Phone (Android 17) el desbloqueo tarda unos 1,5 s.
 
 Comandos: instalar Android SDK (platform 36, build-tools, platform-tools) y JDK 21; `npm ci`;
 `npm run android:apk` → `android/app/build/outputs/apk/debug/app-debug.apk`; `adb install -r <apk>`.

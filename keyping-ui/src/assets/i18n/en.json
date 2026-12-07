@@ -1,7 +1,7 @@
 {
   "app.lock.titleLocked": "Unlock",
   "app.lock.titleUnset": "Set your master password",
-  "app.lock.subtitle": "Your key is derived from your password with PBKDF2 and the vault is stored encrypted with AES-256-GCM on this device. Auto-lock on inactivity.",
+  "app.lock.subtitle": "Your key is derived from your password with Argon2id and the vault is stored encrypted with AES-256-GCM on this device. Auto-lock on inactivity.",
   "app.lock.masterLabel": "Master password",
   "app.lock.enterLabel": "Enter your password",
   "app.lock.confirmLabel": "Confirm password",

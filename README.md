@@ -74,9 +74,9 @@ Vault data is encrypted on disk using AES-256-GCM.
 
 No mandatory cloud sync, no external secret storage, and no account required.
 
-### PBKDF2 key derivation
+### Argon2id key derivation
 
-Key derivation uses PBKDF2-HMAC-SHA512 with `600000` iterations and a random salt (`kp-auth.json`). Vaults from older versions that used the legacy key file (`120000` iterations) still open and are moved to this scheme after the first successful unlock.
+Since 2.1 the vault key is derived with Argon2id (64 MiB of memory, 2 passes, random 32-byte salt; parameters stored in `kp-auth.json`), which makes guessing the master password on GPUs or dedicated hardware far more expensive than PBKDF2. Vaults created by earlier versions (PBKDF2-HMAC-SHA512, `600000` iterations, or the legacy key file with `120000`) still open and are re-encrypted under Argon2id after the first successful unlock, in two phases so an interrupted upgrade is completed on the next unlock. A vault upgraded this way can no longer be opened by KeyPing 2.0 or older. Exported files (`.kpenc`) keep PBKDF2-HMAC-SHA256 so older versions can still import them.
 
 ### Clipboard auto-clear
 

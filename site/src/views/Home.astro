@@ -67,7 +67,7 @@ const c = {
     secH2: 'Tus contraseñas no salen de tu equipo',
     secPoints: [
       'Sin cuenta, sin servidor y sin sincronización.',
-      'Bóveda cifrada con AES-256-GCM y una clave derivada de tu contraseña maestra con PBKDF2-HMAC-SHA512 (600.000 iteraciones).',
+      'Bóveda cifrada con AES-256-GCM y una clave derivada de tu contraseña maestra con Argon2id (64 MiB de memoria; PBKDF2-HMAC-SHA512 hasta la versión 2.0).',
       linuxFixed
         ? 'Sin analítica ni telemetría. La app solo se conecta para buscar versiones nuevas, y puedes desactivarlo.'
         : 'Sin analítica ni telemetría. La app solo se conecta para buscar versiones nuevas (puedes desactivarlo), con una excepción en Linux pendiente de corregir.',
@@ -132,7 +132,7 @@ const c = {
     secH2: 'Your passwords never leave your computer',
     secPoints: [
       'No account, no server, no sync.',
-      'Vault encrypted with AES-256-GCM using a key derived from your master password with PBKDF2-HMAC-SHA512 (600,000 iterations).',
+      'Vault encrypted with AES-256-GCM using a key derived from your master password with Argon2id (64 MiB of memory; PBKDF2-HMAC-SHA512 up to version 2.0).',
       linuxFixed
         ? 'No analytics or telemetry. The app only connects to check for new versions, and you can turn that off.'
         : 'No analytics or telemetry. The app only connects to check for new versions (you can turn it off), with one Linux exception still to be fixed.',

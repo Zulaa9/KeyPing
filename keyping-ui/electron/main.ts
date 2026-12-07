@@ -118,13 +118,15 @@ import type { ChangeRequest, StructureApi } from '../core/structure-mcp';
 // ajeno (extensiones, lanzadores de procesos, opciones de V8).
 const DEBUG_SWITCHES = [
   'remote-debugging-port', 'remote-debugging-pipe', 'remote-debugging-address', 'remote-allow-origins',
-  'disable-web-security', 'allow-file-access-from-files', 'allow-running-insecure-content',
+  // (allow-file-access-from-files no está en la lista: Electron lo añade siempre por su cuenta.)
+  'disable-web-security', 'allow-running-insecure-content',
   'load-extension', 'disable-extensions-except', 'js-flags', 'enable-logging', 'log-net-log',
   'renderer-cmd-prefix', 'gpu-launcher', 'utility-cmd-prefix', 'ppapi-plugin-launcher',
   'disable-site-isolation-trials', 'ignore-certificate-errors', 'proxy-server', 'proxy-pac-url', 'host-rules'
 ];
-if (app.isPackaged && DEBUG_SWITCHES.some(s => app.commandLine.hasSwitch(s))) {
-  console.error('[main] remote debugging is not allowed in the packaged app');
+const blockedSwitches = DEBUG_SWITCHES.filter(s => app.commandLine.hasSwitch(s));
+if (app.isPackaged && blockedSwitches.length > 0) {
+  console.error(`[main] switches not allowed in the packaged app: ${blockedSwitches.join(', ')}`);
   app.exit(1);
   process.exit(1);
 }
@@ -202,11 +204,33 @@ function isTrustedRendererUrl(url: string): boolean {
   }
   // Solo el index.html de la app (la navegación interna usa #/ruta).
   // Con base href "./" y rutas hash, la URL del marco puede ser el directorio del renderer.
-  const indexPath = rendererIndexPath();
-  const index = pathToFileURL(indexPath).href;
-  const dir = pathToFileURL(path.dirname(indexPath) + path.sep).href;
   const withoutHash = url.split('#')[0].split('?')[0];
-  return withoutHash === index || withoutHash === dir;
+  return trustedRendererUrls().has(withoutHash);
+}
+
+// La ruta de la app tal como la da Electron y también resuelta por el sistema: si KeyPing se abre por una ruta
+// corta de Windows (C:\Users\NOMBRE~1\...) o a través de un enlace, Chromium carga la página con la ruta
+// real y, comparando solo con la primera, la app rechazaba sus propias llamadas.
+let trustedUrls: Set<string> | null = null;
+function trustedRendererUrls(): Set<string> {
+  if (trustedUrls) return trustedUrls;
+  const out = new Set<string>();
+  const add = (indexPath: string) => {
+    out.add(pathToFileURL(indexPath).href);
+    out.add(pathToFileURL(path.dirname(indexPath) + path.sep).href);
+  };
+  const indexPath = rendererIndexPath();
+  add(indexPath);
+  try {
+    // La carpeta de la app (o el app.asar) existe en disco; lo de dentro del asar no se puede resolver.
+    const appPath = app.getAppPath();
+    const real = fs.realpathSync.native(appPath);
+    if (real !== appPath) add(path.join(real, path.relative(appPath, indexPath)));
+  } catch {
+    /* se queda solo con la ruta que da Electron */
+  }
+  trustedUrls = out;
+  return out;
 }
 
 // Solo la ventana principal de KeyPing, cargada desde los archivos de la app, puede usar el IPC.
