@@ -11,6 +11,8 @@
     <!-- Permiso normal (se concede al instalar, sin preguntar): deja que KeyPing oculte las ventanas que otras
          apps dibujen encima de la suya (Window.setHideOverlayWindows, Android 12+). No da acceso a nada. -->
     <uses-permission android:name="android.permission.HIDE_OVERLAY_WINDOWS" />
+    <!-- Desbloqueo con huella (opcional, apagado por defecto). -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <!-- Para abrir los enlaces http(s) en el navegador del sistema (Android 11+). -->
     <queries>

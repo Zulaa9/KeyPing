@@ -2,6 +2,7 @@
 // el mismo que usa el escritorio) con los servicios nativos de cada plataforma.
 import { KeypingService, NativeServices, TextStore } from '../../../../core/keyping-service';
 import { webCrypto } from '../../../../core/web-crypto';
+import { enableArgon2Calibration } from '../../../../core/kdf';
 
 export type ExportDelivery = 'save' | 'share';
 
@@ -39,6 +40,7 @@ export function platform(): MobilePlatform {
 }
 
 export function installMobileBridge(name: string, store: TextStore, native: NativeServices, extras: MobileExtras): KeypingService {
+  enableArgon2Calibration();
   const service = new KeypingService(name, store, webCrypto, native);
   // Ventana en la que se espera que la app pase a segundo plano por una interfaz del sistema que ella
   // misma ha abierto. Se consume al volver a primer plano.

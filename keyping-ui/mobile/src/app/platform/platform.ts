@@ -14,6 +14,10 @@ type KeypingNativePlugin = {
   shareFile(o: { filename: string; data: string }): Promise<{ ok: boolean }>;
   pickFile(): Promise<{ ok: boolean; name?: string; data?: string; error?: 'too-large' | 'read-error' }>;
   monotonicClock(): Promise<{ elapsed: number; boot: number }>;
+  biometricStatus(): Promise<{ available: boolean; enabled: boolean }>;
+  biometricEnable(o: { secret: string; title: string; cancel: string }): Promise<{ ok: boolean }>;
+  biometricUnlock(o: { title: string; cancel: string }): Promise<{ ok: boolean; secret?: string }>;
+  biometricDisable(): Promise<void>;
   addListener(event: 'paused', fn: () => void): Promise<unknown>;
 };
 
@@ -44,7 +48,17 @@ export async function installPlatform(): Promise<void> {
       // en otra app: el portapapeles no se vacía al bloquear, solo a los 20 s (copySensitive).
       clearClipboardIfOwned: async () => {},
       openExternal: async url => (await Native.openExternal({ url })).ok,
-      monotonicClock: () => (base ? { t: base.elapsed + (performance.now() - base.at), boot: base.boot } : null)
+      monotonicClock: () => (base ? { t: base.elapsed + (performance.now() - base.at), boot: base.boot } : null),
+      // Solo Android: en iOS el plugin no tiene estos métodos y status() falla -> «no disponible».
+      biometric: Capacitor.getPlatform() !== 'android' ? undefined : {
+        status: () => Native.biometricStatus(),
+        enable: async (secret, p) => (await Native.biometricEnable({ secret, title: p.title, cancel: p.cancel })).ok === true,
+        unlock: async p => {
+          const r = await Native.biometricUnlock({ title: p.title, cancel: p.cancel });
+          return r.ok && typeof r.secret === 'string' ? r.secret : null;
+        },
+        disable: () => Native.biometricDisable()
+      }
     },
     {
       saveExportFile: async (filename, data, how) =>

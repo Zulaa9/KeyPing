@@ -63,6 +63,15 @@ export class GeneratorScreen implements OnDestroy {
         </div>
       </div>
       <button class="item" (click)="nav.push({ name: 'master' })"><kp-icon name="key"/><span>{{ i18n.t('set.changeMaster') }}</span><kp-icon name="chevron" [size]="20"/></button>
+      @if (bio().available) {
+        <div class="item static" id="set-bio">
+          <kp-icon name="key"/><span>{{ i18n.t('set.biometric') }}</span>
+          <div class="segmented">
+            <button [class.on]="bio().enabled" [disabled]="bioBusy()" (click)="setBio(true)">{{ i18n.t('set.on') }}</button>
+            <button [class.on]="!bio().enabled" [disabled]="bioBusy()" (click)="setBio(false)">{{ i18n.t('set.off') }}</button>
+          </div>
+        </div>
+      }
       <div class="item static">
         <kp-icon name="copy"/><span>{{ i18n.t('set.history') }}</span>
         <div class="segmented">
@@ -72,6 +81,9 @@ export class GeneratorScreen implements OnDestroy {
         </div>
       </div>
     </div>
+    @if (bio().available) {
+      <p class="muted small">{{ i18n.t('set.biometricLead') }}</p>
+    }
 
     <h2 class="section">{{ i18n.t('set.language') }}</h2>
     <div class="segmented wide">
@@ -92,8 +104,30 @@ export class SettingsScreen {
   readonly historyOptions = [5, 10, 20];
   readonly maxHistory = signal(10);
   readonly version = pkg.version;
+  readonly bio = signal({ available: false, enabled: false });
+  readonly bioBusy = signal(false);
+
+  async setBio(on: boolean): Promise<void> {
+    if (this.bioBusy() || this.bio().enabled === on) return;
+    this.bioBusy.set(true);
+    try {
+      if (on) {
+        // El diálogo de la huella es del sistema: no debe contar como «la app pasó a segundo plano».
+        const ok = await platform().withSystemUi(() =>
+          this.store.svc.biometricEnable({ title: this.i18n.t('set.bioEnableTitle'), cancel: this.i18n.t('unlock.bioCancel') }));
+        this.toast.show(this.i18n.t(ok ? 'set.bioOn' : 'set.bioFailed'));
+      } else {
+        await this.store.svc.biometricDisable();
+        this.toast.show(this.i18n.t('set.bioOff'));
+      }
+      this.bio.set(await this.store.svc.biometricStatus());
+    } finally {
+      this.bioBusy.set(false);
+    }
+  }
 
   constructor() {
+    void this.store.svc.biometricStatus().then(s => this.bio.set(s));
     void this.store.svc.getHistorySettings().then(s => this.maxHistory.set(s.maxHistoryPerEntry)).catch(() => {});
   }
 

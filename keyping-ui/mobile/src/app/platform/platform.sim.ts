@@ -10,7 +10,14 @@ export const PLATFORM_TARGET = 'mobile-sim' as const;
 export async function installPlatform(): Promise<void> {
   let owned: string | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const sim = ((window as any).__kpSim = { opened: [] as string[], clipboard: null as string | null, shared: [] as string[] });
+  // Sensor de huella simulado. Su estado va a localStorage para que sobreviva a una recarga, como el real:
+  // «bio» = hay sensor con huella registrada, «finger» = la próxima petición se acepta (por defecto sí).
+  const bioGet = (k: string): string | null => localStorage.getItem(`kp-simbio:${k}`);
+  const sim = ((window as any).__kpSim = {
+    opened: [] as string[], clipboard: null as string | null, shared: [] as string[], bioPrompts: [] as string[]
+  });
+  const bioAvailable = (): boolean => bioGet('available') === '1';
+  const bioFinger = (): boolean => bioGet('finger') !== '0';
   const service = installMobileBridge(
     'mobile-sim',
     {
@@ -26,7 +33,21 @@ export async function installPlatform(): Promise<void> {
         return true;
       },
       clearClipboardIfOwned: async () => {}, // igual que en Android: solo se vacía a los 20 s
-      openExternal: async url => { sim.opened.push(url); return true; }
+      openExternal: async url => { sim.opened.push(url); return true; },
+      biometric: {
+        status: async () => ({ available: bioAvailable(), enabled: bioGet('stored') !== null }),
+        enable: async (secret, p) => {
+          sim.bioPrompts.push(p.title);
+          if (!bioAvailable() || !bioFinger()) return false;
+          localStorage.setItem('kp-simbio:stored', secret);
+          return true;
+        },
+        unlock: async p => {
+          sim.bioPrompts.push(p.title);
+          return bioAvailable() && bioFinger() ? bioGet('stored') : null;
+        },
+        disable: async () => { localStorage.removeItem('kp-simbio:stored'); }
+      }
     },
     {
       saveExportFile: async (filename, data, how) => {

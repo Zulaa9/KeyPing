@@ -55,6 +55,7 @@ public class KeypingNativePlugin extends Plugin {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable pendingClear;
     private DeviceSeal seal;
+    private BiometricVault biometric;
     private String pendingSaveData;
 
     private SharedPreferences prefs() {
@@ -76,6 +77,47 @@ public class KeypingNativePlugin extends Plugin {
         }
         clearExportCache();
         sealExistingFiles();
+    }
+
+    // ---------------- Desbloqueo con huella ----------------
+
+    private synchronized BiometricVault biometric() {
+        if (biometric == null) biometric = new BiometricVault(getContext().getApplicationContext());
+        return biometric;
+    }
+
+    @PluginMethod
+    public void biometricStatus(PluginCall call) {
+        JSObject res = new JSObject();
+        boolean available = biometric().available();
+        res.put("available", available);
+        res.put("enabled", available && biometric().enabled());
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void biometricEnable(PluginCall call) {
+        biometric().enable(getActivity(), call.getString("secret"), call.getString("title"), call.getString("cancel"), secret -> {
+            JSObject res = new JSObject();
+            res.put("ok", secret != null);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void biometricUnlock(PluginCall call) {
+        biometric().unlock(getActivity(), call.getString("title"), call.getString("cancel"), secret -> {
+            JSObject res = new JSObject();
+            res.put("ok", secret != null);
+            if (secret != null) res.put("secret", secret);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void biometricDisable(PluginCall call) {
+        biometric().disable();
+        call.resolve();
     }
 
     private void clearExportCache() {

@@ -100,6 +100,46 @@ function serve() {
       fields: [['WHATSAPP_TOKEN', 'producción', 'token'], ['WHATSAPP_TOKEN', 'pruebas', 'token'], ['META_APP_ID', '', 'id']]
     });
 
+    // Desbloqueo con huella (sensor simulado): sin sensor no aparece; activarlo exige la huella; abre sin
+    // contraseña; si se cancela queda la contraseña; cambiar la contraseña maestra lo apaga.
+    const unlockWithPassword = async pwd => {
+      await page.locator('#unlock-pwd').waitFor();
+      await page.fill('#unlock-pwd', pwd);
+      await page.locator('.auth button[type=submit]').tap();
+      await page.locator('.tabbar').waitFor({ timeout: 60000 });
+    };
+    const openSettings = async () => { await page.locator('.tabbar button').last().tap(); await screen('settings').waitFor().catch(() => {}); };
+    await page.reload();
+    await unlockWithPassword(MASTER);
+    await openSettings();
+    assert.equal(await page.locator('#set-bio').count(), 0, 'sin sensor no se ofrece');
+    await page.evaluate(() => { localStorage.setItem('kp-simbio:available', '1'); localStorage.setItem('kp-simbio:finger', '0'); });
+    await page.reload();
+    await unlockWithPassword(MASTER);
+    await openSettings();
+    await page.locator('#set-bio .segmented button').first().tap();
+    await page.waitForTimeout(400);
+    assert.equal(await page.evaluate(() => localStorage.getItem('kp-simbio:stored')), null, 'huella rechazada: no se guarda nada');
+    await page.evaluate(() => localStorage.setItem('kp-simbio:finger', '1'));
+    await page.locator('#set-bio .segmented button').first().tap();
+    await page.locator('#set-bio .segmented button.on').first().waitFor();
+    await page.waitForFunction(() => localStorage.getItem('kp-simbio:stored') !== null);
+    await shot('huella-ajuste');
+    await page.reload();
+    await page.locator('.tabbar').waitFor({ timeout: 20000 }); // se ofrece sola y abre sin escribir nada
+    assert.ok((await page.evaluate(() => window.__kpSim.service.listPasswords())).length > 0);
+    await page.evaluate(() => localStorage.setItem('kp-simbio:finger', '0'));
+    await page.reload();
+    await page.locator('#unlock-bio').waitFor();
+    await page.waitForTimeout(400);
+    assert.equal(await page.locator('.tabbar').count(), 0, 'huella cancelada: sigue bloqueada');
+    assert.equal(await page.locator('.msg.error').count(), 0, 'cancelar no es un error');
+    await shot('huella-desbloqueo');
+    await unlockWithPassword(MASTER);
+    const changed = await page.evaluate(m => window.__kpSim.service.authChange(m, 'Otra-Maestra-Movil-456'), MASTER);
+    assert.equal(changed.ok, true);
+    assert.equal(await page.evaluate(() => localStorage.getItem('kp-simbio:stored')), null, 'cambiar la contraseña apaga la huella');
+
     assert.deepEqual(errors, []);
     console.log('OK: KeyPing 2.1 en el móvil');
   } finally {
