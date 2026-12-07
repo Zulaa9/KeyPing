@@ -11,24 +11,28 @@ on:
         required: true
         type: string
 
-permissions:
-  contents: write
+# Por defecto, nada: cada job pide solo lo que necesita.
+permissions: {}
 
 jobs:
+  # Compila sin ningún permiso de escritura: aquí se ejecuta código de terceros (npm ci, scripts de
+  # dependencias, electron-builder), que no debe tener un token capaz de tocar la release o el repositorio.
   build-linux:
     runs-on: ubuntu-latest
-    env:
-      TAG: ${{ inputs.tag || github.ref_name }}
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.tag || github.ref }}
+          # El token no se queda en .git/config al alcance de los pasos siguientes.
+          persist-credentials: false
 
       # node --test necesita Node 21 o superior para resolver el patrón de los tests.
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
 
@@ -45,6 +49,10 @@ jobs:
         working-directory: keyping-ui
         run: npm run test:electron
 
+      - name: Run core tests
+        working-directory: keyping-ui
+        run: npm run test:core
+
       - name: Build AppImage
         working-directory: keyping-ui
         run: |
@@ -58,22 +66,51 @@ jobs:
 
       # Metadatos sin firmar: se descargan, se firman en local y se suben a la release a mano.
       - name: Keep unsigned update metadata
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: latest-linux-unsigned
           path: keyping-ui/dist/build/latest-linux.yml
           retention-days: 14
 
+      - name: Hand the build to the publish job
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-release-assets
+          path: |
+            keyping-ui/dist/build/KeyPing-*.AppImage
+            keyping-ui/dist/build/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  # Publica: único job con permiso de escritura. No hace checkout ni ejecuta código del repositorio o de
+  # dependencias; solo sube a la release los archivos que dejó el job de compilación.
+  publish:
+    needs: build-linux
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+
+    steps:
+      - name: Download build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: linux-release-assets
+          path: assets
+
       - name: Upload assets to release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "$TAG" keyping-ui/dist/build/KeyPing-*.AppImage --clobber
+          gh release upload "$TAG" assets/KeyPing-*.AppImage --clobber
           # latest-linux.yml NO se sube aquí: hay que firmarlo fuera de GitHub (docs/RELEASE.md).
 
-          # Conserva las sumas ya publicadas (instalador de Windows) y añade las de Linux.
+          # Conserva las sumas ya publicadas (instalador de Windows) y añade las de Linux. Las recién
+          # calculadas van primero: `sort -u` se queda con la primera línea de cada archivo, así que al
+          # recompilar un tag la suma del AppImage es la del archivo que se acaba de subir, no la antigua.
           SUMS_DIR="$(mktemp -d)"
           gh release download "$TAG" --pattern SHA256SUMS.txt --dir "$SUMS_DIR" || touch "$SUMS_DIR/SHA256SUMS.txt"
-          cat "$SUMS_DIR/SHA256SUMS.txt" keyping-ui/dist/build/SHA256SUMS.txt | sort -u -k2,2 > "$SUMS_DIR/merged.txt"
+          cat assets/SHA256SUMS.txt "$SUMS_DIR/SHA256SUMS.txt" | sort -s -u -k2,2 > "$SUMS_DIR/merged.txt"
           mv "$SUMS_DIR/merged.txt" "$SUMS_DIR/SHA256SUMS.txt"
           gh release upload "$TAG" "$SUMS_DIR/SHA256SUMS.txt" --clobber

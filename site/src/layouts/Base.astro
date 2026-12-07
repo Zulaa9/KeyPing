@@ -131,7 +131,7 @@ const current = (k: PageKey) => (k === page ? 'page' : undefined);
     <meta property="og:locale" content={lang === 'es' ? 'es_ES' : 'en_US'} />
     <meta property="og:locale:alternate" content={lang === 'es' ? 'en_US' : 'es_ES'} />
     <meta name="twitter:card" content="summary_large_image" />
-    {jsonLd && <script type="application/ld+json" set:html={jsonLd} />}
+    {jsonLd && <script type="application/ld+json" set:html={String(jsonLd).replace(/</g, '\\u003c')} />}
     <script src="/js/site.js" defer></script>
   </head>
   <body>
