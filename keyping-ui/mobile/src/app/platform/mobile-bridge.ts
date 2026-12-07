@@ -13,8 +13,9 @@ export type MobileExtras = {
 };
 
 // Mientras está abierto un selector o la hoja de compartir que ha abierto la propia app, la actividad
-// pasa a segundo plano: no se bloquea, salvo que la ausencia supere este margen.
-export const SYSTEM_UI_GRACE_MS = 3 * 60_000;
+// pasa a segundo plano: no se bloquea, salvo que la ausencia supere este margen. Un minuto basta para elegir
+// un archivo o un destino; pasado ese tiempo se bloquea aunque la app siga en segundo plano.
+export const SYSTEM_UI_GRACE_MS = 60_000;
 
 export type MobilePlatform = {
   name: string;
@@ -43,14 +44,24 @@ export function installMobileBridge(name: string, store: TextStore, native: Nati
   // misma ha abierto. Se consume al volver a primer plano.
   let allowUntil = 0;
   let hiddenAt: number | null = null;
+  let graceTimer: ReturnType<typeof setTimeout> | undefined;
   const onHidden = (): void => {
     if (Date.now() < allowUntil) {
-      hiddenAt ??= Date.now();
+      if (hiddenAt === null) {
+        hiddenAt = Date.now();
+        // No se espera a que la persona vuelva: al agotarse el margen la bóveda se bloquea (y la clave sale
+        // de la memoria) aunque la app siga en segundo plano.
+        clearTimeout(graceTimer);
+        graceTimer = setTimeout(() => {
+          if (hiddenAt !== null) { allowUntil = 0; service.lockNow(true); }
+        }, SYSTEM_UI_GRACE_MS);
+      }
       return;
     }
     service.lockNow(true);
   };
   const onVisible = (): void => {
+    clearTimeout(graceTimer);
     if (hiddenAt !== null) {
       allowUntil = 0;
       if (Date.now() - hiddenAt > SYSTEM_UI_GRACE_MS) service.lockNow(true);

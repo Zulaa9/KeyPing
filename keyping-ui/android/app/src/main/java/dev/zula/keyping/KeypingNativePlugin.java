@@ -11,6 +11,9 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
+import android.os.SystemClock;
+import android.content.SharedPreferences;
+import android.provider.Settings;
 
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.FileProvider;
@@ -46,9 +49,60 @@ public class KeypingNativePlugin extends Plugin {
     private static final Pattern SAFE_NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$");
     private static final Pattern SAFE_EXPORT = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.(kpenc|keyping)$");
 
+    private static final String PREFS = "keyping-native";
+    private static final String PREF_CLIP_PENDING = "clipPending";
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable pendingClear;
     private String pendingSaveData;
+
+    private SharedPreferences prefs() {
+        return getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    /**
+     * Al arrancar: si la app se cerró (o el sistema la mató) con un secreto todavía en el portapapeles, la
+     * limpieza programada murió con el proceso; se hace ahora. También se borra la última exportación que
+     * quedó en caché para compartir.
+     */
+    @Override
+    public void load() {
+        super.load();
+        try {
+            if (prefs().getBoolean(PREF_CLIP_PENDING, false)) clearIfOwned();
+        } catch (Exception ignored) {
+            // Sin acceso al portapapeles en este momento: se reintenta en la próxima copia o arranque.
+        }
+        clearExportCache();
+    }
+
+    private void clearExportCache() {
+        try {
+            File[] old = new File(getContext().getCacheDir(), EXPORT_DIR).listFiles();
+            if (old != null) for (File f : old) f.delete();
+        } catch (Exception ignored) {
+            // Nada que borrar.
+        }
+    }
+
+    /**
+     * Reloj que no se puede cambiar desde los ajustes del teléfono: milisegundos desde el arranque (cuenta
+     * también el tiempo en reposo) y número de arranques. Lo usa el retardo por intentos fallidos, que con la
+     * hora del sistema se saltaba adelantando el reloj.
+     */
+    @PluginMethod
+    public void monotonicClock(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("elapsed", SystemClock.elapsedRealtime());
+        int boot = 0;
+        try {
+            boot = Settings.Global.getInt(getContext().getContentResolver(), Settings.Global.BOOT_COUNT, 0);
+        } catch (Exception ignored) {
+            // Sin contador de arranques: 0 (el núcleo lo trata como «mismo arranque»).
+        }
+        ret.put("boot", boot);
+        call.resolve(ret);
+    }
 
     // ---------------- Almacenamiento privado (Context.getFilesDir()/keyping) ----------------
 
@@ -126,6 +180,7 @@ public class KeypingNativePlugin extends Plugin {
         }
         clip.getDescription().setExtras(extras);
         cm.setPrimaryClip(clip);
+        prefs().edit().putBoolean(PREF_CLIP_PENDING, true).apply();
         if (pendingClear != null) handler.removeCallbacks(pendingClear);
         pendingClear = this::clearIfOwned;
         handler.postDelayed(pendingClear, ttl);
@@ -145,6 +200,7 @@ public class KeypingNativePlugin extends Plugin {
 
     private void clearIfOwned() {
         pendingClear = null;
+        prefs().edit().putBoolean(PREF_CLIP_PENDING, false).apply();
         ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
         ClipDescription desc = cm.getPrimaryClipDescription();
         // Si el sistema no deja leer la descripción (app en segundo plano), se borra igualmente:
@@ -316,6 +372,21 @@ public class KeypingNativePlugin extends Plugin {
     }
 
     // ---------------- Ciclo de vida ----------------
+
+    @Override
+    protected void handleOnDestroy() {
+        // La actividad se cierra: la limpieza programada no llegaría a ejecutarse.
+        if (pendingClear != null) {
+            handler.removeCallbacks(pendingClear);
+            try {
+                clearIfOwned();
+            } catch (Exception ignored) {
+                // Queda marcada como pendiente y se limpia en el próximo arranque (load).
+            }
+        }
+        clearExportCache();
+        super.handleOnDestroy();
+    }
 
     @Override
     protected void handleOnPause() {

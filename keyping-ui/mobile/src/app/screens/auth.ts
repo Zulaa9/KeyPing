@@ -43,7 +43,7 @@ import { webCrypto } from '../../../../core/web-crypto';
       <label class="field">
         <span>{{ i18n.t('setup.password') }}</span>
         <div class="input-row">
-          <input id="setup-pwd" [type]="show() ? 'text' : 'password'" name="pwd" [(ngModel)]="pwd" autocomplete="new-password"
+          <input id="setup-pwd" [type]="show() ? 'text' : 'password'" name="pwd" [(ngModel)]="pwd" autocomplete="off"
             autocapitalize="off" spellcheck="false" [disabled]="busy()" enterkeyhint="next">
           <button type="button" class="icon-btn" (click)="show.set(!show())" [attr.aria-label]="i18n.t(show() ? 'common.hide' : 'common.show')">
             <kp-icon [name]="show() ? 'eyeOff' : 'eye'"/></button>
@@ -51,7 +51,7 @@ import { webCrypto } from '../../../../core/web-crypto';
       </label>
       <label class="field">
         <span>{{ i18n.t('setup.confirm') }}</span>
-        <input id="setup-confirm" [type]="show() ? 'text' : 'password'" name="confirm" [(ngModel)]="confirm" autocomplete="new-password"
+        <input id="setup-confirm" [type]="show() ? 'text' : 'password'" name="confirm" [(ngModel)]="confirm" autocomplete="off"
           autocapitalize="off" spellcheck="false" [disabled]="busy()" enterkeyhint="done">
       </label>
       <p class="hint">{{ i18n.t('setup.min') }}</p>
@@ -164,7 +164,7 @@ export class SetupScreen {
       <label class="field">
         <span>{{ i18n.t('unlock.password') }}</span>
         <div class="input-row">
-          <input id="unlock-pwd" [type]="show() ? 'text' : 'password'" name="pwd" [(ngModel)]="pwd" autocomplete="current-password"
+          <input id="unlock-pwd" [type]="show() ? 'text' : 'password'" name="pwd" [(ngModel)]="pwd" autocomplete="off"
             autocapitalize="off" spellcheck="false" [disabled]="busy() || cooldown() > 0" enterkeyhint="go" autofocus>
           <button type="button" class="icon-btn" (click)="show.set(!show())" [attr.aria-label]="i18n.t(show() ? 'common.hide' : 'common.show')">
             <kp-icon [name]="show() ? 'eyeOff' : 'eye'"/></button>

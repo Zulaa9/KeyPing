@@ -50,8 +50,8 @@ pierda si el sistema cierra o bloquea la app mientras se está en el navegador.
 ## 2 bis. Apps en el teléfono, firma y descarga
 
 - `npm run android:apk` (depuración) instala **otra app**, `dev.zula.keyping.pruebas` («KeyPing pruebas»), con sus
-  propios datos: las pruebas nunca tocan la bóveda de la app normal. Con `-PkeypingUso` se genera `dev.zula.keyping`
-  firmada con la clave de depuración (uso personal; una versión de Play o firmada con otra clave no se instala encima:
+  propios datos: las pruebas nunca tocan la bóveda de la app normal. Con `./gradlew assembleUso` (en `android/`) se genera
+  `dev.zula.keyping` no depurable, firmada con la clave de depuración si no hay clave de release (uso personal; una versión de Play o firmada con otra clave no se instala encima:
   exportar `.kpenc`, desinstalar, instalar y restaurar).
 - `versionName`/`versionCode` salen de `package.json` (`mayor*10000 + menor*100 + parche`; 1.3.1 → 10301).
 - `npm run android:release` → `dist/build/KeyPing-<versión>.apk`, solo si están `KEYPING_ANDROID_KEYSTORE`,

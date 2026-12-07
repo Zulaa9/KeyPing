@@ -81,6 +81,9 @@ async function run(browser, base, vp) {
   const active = EXPECTED.fullHistory.filter(e => e.active !== false);
   assert.equal(await page.locator('.checks .row').count(), active.length);
   // Misma contraseña maestra que el escritorio: se adopta la del archivo (pide la actual del teléfono).
+  // Hay que marcarlo a propósito: por defecto la maestra del teléfono no cambia.
+  assert.equal(await page.isChecked('#import-adopt'), false);
+  await page.locator('#import-adopt').tap();
   assert.equal(await page.isChecked('#import-adopt'), true);
   await page.fill('#import-current', MASTER);
   await shot(page, `${tag}-03-import-review`);

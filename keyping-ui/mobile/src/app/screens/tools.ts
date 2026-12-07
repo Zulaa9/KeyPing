@@ -125,7 +125,7 @@ export class SettingsScreen {
         <p class="muted small">{{ i18n.t('exp.passwordLead') }}</p>
         <label class="field">
           <span>{{ i18n.t('exp.password') }}</span>
-          <input id="export-pwd" type="password" name="pwd" [(ngModel)]="pwd" autocomplete="current-password" autocapitalize="off" spellcheck="false">
+          <input id="export-pwd" type="password" name="pwd" [(ngModel)]="pwd" autocomplete="off" autocapitalize="off" spellcheck="false">
         </label>
         <label class="toggle row-toggle"><input id="export-history" type="checkbox" name="history" [(ngModel)]="history">{{ i18n.t('exp.history') }}</label>
         @if (error()) { <p class="msg error" role="alert">{{ error() }}</p> }
@@ -239,7 +239,7 @@ type Item = { idx: number; label: string; named: boolean; sub: string; reason: R
           @if (adopt()) {
             <label class="field">
               <span>{{ i18n.t('imp.adoptCurrent') }}</span>
-              <input id="import-current" type="password" name="current" [(ngModel)]="current" autocomplete="current-password" autocapitalize="off" spellcheck="false">
+              <input id="import-current" type="password" name="current" [(ngModel)]="current" autocomplete="off" autocapitalize="off" spellcheck="false">
             </label>
             <p class="muted small">{{ i18n.t('imp.adoptHint') }}</p>
           }
@@ -268,7 +268,9 @@ export class ImportScreen implements OnDestroy {
   readonly selectedCount = computed(() => this.items().filter(i => i.selected).length);
   /** El archivo se abrió con una contraseña que puede ser maestra (8 caracteres o más). */
   readonly canAdopt = signal(false);
-  readonly adopt = signal(true);
+  // Desmarcado por defecto: cambiar la maestra por la contraseña de un archivo (que puede conocer quien lo
+  // envió) debe ser una decisión expresa.
+  readonly adopt = signal(false);
   pwd = '';
   current = '';
   private filePassword = '';
@@ -402,11 +404,11 @@ function errorKey(err: unknown): string {
   </header>
   <form class="page stack" (ngSubmit)="change()">
     <label class="field"><span>{{ i18n.t('master.current') }}</span>
-      <input id="master-current" type="password" name="cur" [(ngModel)]="cur" autocomplete="current-password" autocapitalize="off"></label>
+      <input id="master-current" type="password" name="cur" [(ngModel)]="cur" autocomplete="off" autocapitalize="off"></label>
     <label class="field"><span>{{ i18n.t('master.next') }}</span>
-      <input id="master-next" type="password" name="next" [(ngModel)]="next" autocomplete="new-password" autocapitalize="off"></label>
+      <input id="master-next" type="password" name="next" [(ngModel)]="next" autocomplete="off" autocapitalize="off"></label>
     <label class="field"><span>{{ i18n.t('master.confirm') }}</span>
-      <input id="master-confirm" type="password" name="confirm" [(ngModel)]="confirm" autocomplete="new-password" autocapitalize="off"></label>
+      <input id="master-confirm" type="password" name="confirm" [(ngModel)]="confirm" autocomplete="off" autocapitalize="off"></label>
     <p class="hint">{{ i18n.t('setup.min') }}</p>
     @if (error()) { <p class="msg error" role="alert">{{ error() }}</p> }
     <button class="btn primary big" type="submit" [disabled]="busy() || !cur || next.length < 8 || !confirm">
