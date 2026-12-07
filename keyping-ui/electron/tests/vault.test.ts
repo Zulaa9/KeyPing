@@ -17,6 +17,7 @@ import {
   decryptWithKey,
   deriveLegacyMasterKey,
   hasAuthFile,
+  authNeedsKdfUpgrade,
 } from '../vault/crypto';
 import {
   loadVault,
@@ -339,5 +340,35 @@ test('saving a vault never needs to read the previous one (no secrets in errors)
     assert.fail('should throw');
   } catch (err: any) {
     assert.ok(!String(err.message).includes('Secret'));
+  }
+});
+
+test('auth: las bóvedas nuevas usan Argon2id y las de PBKDF2 se siguen abriendo y piden migrarse', async () => {
+  const { auth, key } = deriveNewAuth('maestra argon');
+  assert.equal(auth.kdf, 'argon2id');
+  assert.deepEqual(auth.argon2, { m: 65536, t: 2, p: 1 });
+  await commitAuth(auth);
+  assert.equal(await authNeedsKdfUpgrade(), false);
+  const again = await verifyPasswordAndDeriveKey('maestra argon');
+  assert.ok(again && again.equals(key));
+  assert.equal(await verifyPasswordAndDeriveKey('otra'), null);
+
+  // Archivo de KeyPing 2.0: sin campo kdf.
+  const salt = randomBytes(32);
+  const old = pbkdf2Sync('maestra vieja', salt, 600_000, 32, 'sha512');
+  const nonce = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', old, nonce);
+  const ct = Buffer.concat([c.update('keyping-master-check', 'utf8'), c.final()]);
+  const check = Buffer.concat([nonce, c.getAuthTag(), ct]).toString('hex');
+  const file = path.join(dir, 'kp-auth.json');
+  await fs.writeFile(file, JSON.stringify({ salt: salt.toString('hex'), iterations: 600_000, check }));
+  const derived = await verifyPasswordAndDeriveKey('maestra vieja');
+  assert.ok(derived && derived.equals(old));
+  assert.equal(await authNeedsKdfUpgrade(), true);
+
+  // Un KDF desconocido o con parámetros fuera de rango invalida el archivo: no se baja a PBKDF2.
+  for (const bad of [{ kdf: 'scrypt' }, { kdf: 'argon2id' }, { kdf: 'argon2id', argon2: { m: 8, t: 1, p: 1 } }, { kdf: 'argon2id', argon2: { m: 9_999_999, t: 2, p: 1 } }]) {
+    await fs.writeFile(file, JSON.stringify({ salt: salt.toString('hex'), iterations: 600_000, check, ...bad }));
+    assert.equal(await verifyPasswordAndDeriveKey('maestra vieja'), null, JSON.stringify(bad));
   }
 });

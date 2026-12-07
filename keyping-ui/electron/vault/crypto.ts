@@ -2,6 +2,7 @@ import { randomBytes, pbkdf2Sync, createCipheriv, createDecipheriv, createHmac, 
 import { promises as fs } from 'fs';
 import { dataFile } from './paths';
 import { atomicWriteFile, fileExists } from './fsutil';
+import { ARGON2_DEFAULT, KDF_ARGON2ID, argon2idKey, parseArgon2Params, type Argon2Params } from '../../core/kdf';
 
 // kp-auth.json: replaces kp-master.key. Stores password-derived key verification data.
 // kp-master.key: legacy (<= 1.0.x), kept only for one-time migration on first unlock after upgrade.
@@ -57,8 +58,12 @@ export function sameMac(a: string | null | undefined, b: string | null | undefin
 
 export type AuthFileData = {
   salt: string;       // hex
+  /** PBKDF2-HMAC-SHA512 (bóvedas anteriores a Argon2id). Con Argon2id se conserva solo por el formato. */
   iterations: number;
   check: string;      // hex: IV(12) + TAG(16) + CIPHER
+  /** Ausente: PBKDF2-HMAC-SHA512. */
+  kdf?: typeof KDF_ARGON2ID;
+  argon2?: Argon2Params;
 };
 
 function getAuthFilePath(): string {
@@ -87,7 +92,12 @@ async function loadAuthFile(): Promise<AuthFileData | null> {
       typeof parsed?.check !== 'string' ||
       typeof parsed?.iterations !== 'number'
     ) return null;
-    return { salt: parsed.salt, check: parsed.check, iterations: clampIterations(parsed.iterations) };
+    const base = { salt: parsed.salt, check: parsed.check, iterations: clampIterations(parsed.iterations) };
+    if (parsed.kdf === undefined) return base;
+    // Un KDF desconocido o con parámetros fuera de rango no se interpreta como PBKDF2: el archivo no es válido.
+    const argon2 = parsed.kdf === KDF_ARGON2ID ? parseArgon2Params(parsed.argon2) : null;
+    if (!argon2) return null;
+    return { ...base, kdf: KDF_ARGON2ID, argon2 };
   } catch {
     return null;
   }
@@ -142,6 +152,17 @@ function checkValid(key: Buffer, checkHex: string): boolean {
   }
 }
 
+function deriveAuthKey(password: string, auth: AuthFileData): Buffer {
+  const salt = Buffer.from(auth.salt, 'hex');
+  if (auth.kdf === KDF_ARGON2ID && auth.argon2) {
+    const raw = argon2idKey(password, salt, auth.argon2, KEY_LEN);
+    const key = Buffer.from(raw);
+    raw.fill(0);
+    return key;
+  }
+  return pbkdf2Sync(password, salt, auth.iterations, KEY_LEN, 'sha512');
+}
+
 /**
  * Verifies password against kp-auth.json.
  * Returns derived key on success (caller must fill(0) after setSessionKey).
@@ -150,8 +171,7 @@ function checkValid(key: Buffer, checkHex: string): boolean {
 export async function verifyPasswordAndDeriveKey(password: string): Promise<Buffer | null> {
   const auth = await loadAuthFile();
   if (!auth) return null;
-  const salt = Buffer.from(auth.salt, 'hex');
-  const key = pbkdf2Sync(password, salt, auth.iterations, KEY_LEN, 'sha512');
+  const key = deriveAuthKey(password, auth);
   if (checkValid(key, auth.check)) {
     return key;
   }
@@ -166,9 +186,17 @@ export async function verifyPasswordAndDeriveKey(password: string): Promise<Buff
  */
 export function deriveNewAuth(password: string): { auth: AuthFileData; key: Buffer } {
   const salt = randomBytes(32);
-  const key = pbkdf2Sync(password, salt, AUTH_PBKDF2_ITER, KEY_LEN, 'sha512');
-  const check = makeCheck(key);
-  return { auth: { salt: salt.toString('hex'), iterations: AUTH_PBKDF2_ITER, check }, key };
+  const argon2 = { ...ARGON2_DEFAULT };
+  const auth: AuthFileData = { salt: salt.toString('hex'), iterations: AUTH_PBKDF2_ITER, check: '', kdf: KDF_ARGON2ID, argon2 };
+  const key = deriveAuthKey(password, auth);
+  auth.check = makeCheck(key);
+  return { auth, key };
+}
+
+/** true si la bóveda todavía deriva su clave con PBKDF2 y debe pasar a Argon2id. */
+export async function authNeedsKdfUpgrade(): Promise<boolean> {
+  const auth = await loadAuthFile();
+  return !!auth && auth.kdf !== KDF_ARGON2ID;
 }
 
 export async function commitAuth(auth: AuthFileData): Promise<void> {

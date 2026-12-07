@@ -1,7 +1,8 @@
 // Servicio KeyPing para plataformas sin proceso principal (móvil). Implementa el mismo contrato
 // que el preload del escritorio (window.keyping) con el núcleo compartido:
-//   - autenticación: kp-auth.json { salt, iterations, check } con PBKDF2-HMAC-SHA512 (600 000)
-//     y AES-256-GCM, igual que electron/vault/crypto.ts;
+//   - autenticación: kp-auth.json { salt, iterations, check, kdf, argon2 } con Argon2id (core/kdf.ts; las bóvedas
+//     anteriores, PBKDF2-HMAC-SHA512 con 600 000 iteraciones, se migran al desbloquear) y AES-256-GCM, igual que
+//     electron/vault/crypto.ts;
 //   - bóveda: keyping-vault.kp = iv(12) || tag(16) || AES-256-GCM(JSON), guardada en base64;
 //   - exportación/importación: core/export-format.ts (idéntica al escritorio).
 // La clave de sesión solo existe en memoria mientras la bóveda está desbloqueada.
@@ -40,6 +41,7 @@ import { findMostSimilar } from './similarity';
 import { safeExternalHref } from './url-utils';
 import { ATTACHMENT_PREVIEW_MIME, metaFrom, publicFields, toPublic } from './public-entry';
 import type { ImportExtras } from './vault-ops';
+import { ARGON2_DEFAULT, KDF_ARGON2ID, argon2idKeyAsync, parseArgon2Params, type Argon2Params } from './kdf';
 
 export const AUTH_FILE = 'kp-auth.json';
 export const VAULT_FILE = 'keyping-vault.kp';
@@ -81,7 +83,7 @@ export type AuthResult =
   | { ok: true; warning?: 'vault-unreadable' | 'legacy-unverified' }
   | { ok: false; reason: 'invalid' | 'cooldown' | 'auth-missing' | 'vault-unreadable' | 'error'; remainingMs?: number; dataDir?: string };
 
-type AuthRecord = { salt: string; iterations: number; check: string };
+type AuthRecord = { salt: string; iterations: number; check: string; kdf?: typeof KDF_ARGON2ID; argon2?: Argon2Params };
 
 function validPassword(password: unknown, minLength = 1): password is string {
   return typeof password === 'string' && password.length >= minLength && password.length <= 1024;
@@ -181,7 +183,11 @@ export class KeypingService {
       const parsed = JSON.parse((await this.store.read(AUTH_FILE)) ?? '');
       if (typeof parsed?.salt !== 'string' || typeof parsed?.check !== 'string' || typeof parsed?.iterations !== 'number') return null;
       const it = Math.max(MIN_AUTH_ITER, Math.min(MAX_AUTH_ITER, Math.round(parsed.iterations)));
-      return { salt: parsed.salt, check: parsed.check, iterations: it };
+      const base = { salt: parsed.salt, check: parsed.check, iterations: it };
+      if (parsed.kdf === undefined) return base;
+      // Un KDF desconocido o con parámetros fuera de rango no se interpreta como PBKDF2: el archivo no es válido.
+      const argon2 = parsed.kdf === KDF_ARGON2ID ? parseArgon2Params(parsed.argon2) : null;
+      return argon2 ? { ...base, kdf: KDF_ARGON2ID, argon2 } : null;
     } catch {
       return null;
     }
@@ -189,16 +195,20 @@ export class KeypingService {
 
   private async deriveNewAuth(password: string): Promise<{ auth: AuthRecord; key: Uint8Array }> {
     const salt = this.crypto.randomBytes(32);
-    const key = await this.crypto.pbkdf2(password, salt, AUTH_PBKDF2_ITER, KEY_LEN, 'sha512');
+    const argon2 = { ...ARGON2_DEFAULT };
+    const key = await argon2idKeyAsync(password, salt, argon2, KEY_LEN);
     const iv = this.crypto.randomBytes(IV_LEN);
     const { ciphertext, tag } = await this.crypto.aesGcmEncrypt(key, iv, utf8Encode(VERIFY_TEXT));
-    return { auth: { salt: toHex(salt), iterations: AUTH_PBKDF2_ITER, check: toHex(concatBytes(iv, tag, ciphertext)) }, key };
+    const check = toHex(concatBytes(iv, tag, ciphertext));
+    return { auth: { salt: toHex(salt), iterations: AUTH_PBKDF2_ITER, check, kdf: KDF_ARGON2ID, argon2 }, key };
   }
 
   private async verifyAndDerive(password: string): Promise<Uint8Array | null> {
     const auth = await this.loadAuth();
     if (!auth) return null;
-    const key = await this.crypto.pbkdf2(password, fromHex(auth.salt), auth.iterations, KEY_LEN, 'sha512');
+    const key = auth.kdf === KDF_ARGON2ID && auth.argon2
+      ? await argon2idKeyAsync(password, fromHex(auth.salt), auth.argon2, KEY_LEN)
+      : await this.crypto.pbkdf2(password, fromHex(auth.salt), auth.iterations, KEY_LEN, 'sha512');
     try {
       const check = fromHex(auth.check);
       if (check.length < IV_LEN + TAG_LEN + 1) throw new Error('short');
@@ -279,6 +289,29 @@ export class KeypingService {
     await this.store.remove(PENDING_VAULT_FILE);
   }
 
+  /**
+   * Deriva una clave nueva para `password` (sal nueva, Argon2id) y recifra la bóveda en dos fases: bóveda
+   * pendiente con la clave nueva -> kp-auth.json -> promoción. Si falla antes de guardar kp-auth.json no cambia
+   * nada; si falla después, el siguiente desbloqueo completa el cambio (recoverPending). Lo usan el cambio de
+   * contraseña maestra y el paso de PBKDF2 a Argon2id.
+   */
+  private rekey(password: string, generation: number): Promise<void> {
+    return this.withLock(async () => {
+      const exists = (await this.store.read(VAULT_FILE)) !== null;
+      const vault = exists ? await this.loadVault() : null; // ilegible -> aborta sin tocar nada
+      const { auth, key } = await this.deriveNewAuth(password);
+      if (vault) await this.store.write(PENDING_VAULT_FILE, await this.encrypt(JSON.stringify(vault), key));
+      await this.store.write(AUTH_FILE, JSON.stringify(auth));
+      // Si se bloqueó durante el cambio, el cambio se completa pero la sesión sigue cerrada.
+      if (generation === this.lockGeneration) this.setSessionKey(key);
+      wipe(key);
+      if (vault) {
+        await this.store.write(VAULT_FILE, (await this.store.read(PENDING_VAULT_FILE))!);
+        await this.store.remove(PENDING_VAULT_FILE);
+      }
+    });
+  }
+
   private failAttempt(): AuthResult {
     this.attempts.recordFailure();
     const remainingMs = this.attempts.remainingMs();
@@ -347,6 +380,9 @@ export class KeypingService {
       }
       this.setSessionKey(key);
       wipe(key);
+      // Bóveda con la derivación anterior (PBKDF2): pasa a Argon2id con la misma contraseña. Si falla, la
+      // sesión sigue abierta con la clave de siempre y se reintenta en el próximo desbloqueo.
+      if ((await this.loadAuth())?.kdf !== KDF_ARGON2ID) await this.rekey(password, generation).catch(() => undefined);
     } catch {
       return { ok: false, reason: 'error' };
     }
@@ -363,21 +399,7 @@ export class KeypingService {
     wipe(currentKey);
     await this.attempts.reset();
     try {
-      await this.withLock(async () => {
-        const exists = (await this.store.read(VAULT_FILE)) !== null;
-        const vault = exists ? await this.loadVault() : null; // ilegible -> aborta sin tocar nada
-        const { auth, key } = await this.deriveNewAuth(next);
-        // Dos fases: bóveda pendiente con la clave nueva -> kp-auth.json -> promoción.
-        if (vault) await this.store.write(PENDING_VAULT_FILE, await this.encrypt(JSON.stringify(vault), key));
-        await this.store.write(AUTH_FILE, JSON.stringify(auth));
-        // Si se bloqueó durante el cambio, el cambio se completa pero la sesión sigue cerrada.
-        if (generation === this.lockGeneration) this.setSessionKey(key);
-        wipe(key);
-        if (vault) {
-          await this.store.write(VAULT_FILE, (await this.store.read(PENDING_VAULT_FILE))!);
-          await this.store.remove(PENDING_VAULT_FILE);
-        }
-      });
+      await this.rekey(next, generation);
     } catch (err) {
       return { ok: false, reason: err instanceof VaultUnreadableError ? 'vault-unreadable' : 'error' };
     }

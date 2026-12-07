@@ -162,3 +162,85 @@ test('exportación: la contraseña del archivo exige la misma longitud mínima q
   await assert.rejects(() => svc.exportVault('master', 'corta-1', true), /Password required/);
   assert.equal((await svc.exportVault('master', 'larga-12', true)).enc, 'master');
 });
+
+// Bóveda tal como la dejaba KeyPing 2.0: clave con PBKDF2-HMAC-SHA512 y kp-auth.json sin el campo kdf.
+async function legacyPbkdf2Store(store: MemoryStore, password: string, vaultJson: string): Promise<void> {
+  const enc = async (key: Uint8Array, text: string) => {
+    const iv = webCrypto.randomBytes(12);
+    const { ciphertext, tag } = await webCrypto.aesGcmEncrypt(key, iv, new TextEncoder().encode(text));
+    return Buffer.concat([iv, tag, ciphertext]);
+  };
+  const salt = webCrypto.randomBytes(32);
+  const key = await webCrypto.pbkdf2(password, salt, 600_000, 32, 'sha512');
+  const check = (await enc(key, 'keyping-master-check')).toString('hex');
+  await store.write(AUTH_FILE, JSON.stringify({ salt: Buffer.from(salt).toString('hex'), iterations: 600_000, check }));
+  await store.write(VAULT_FILE, (await enc(key, vaultJson)).toString('base64'));
+}
+
+test('Argon2id: las bóvedas nuevas lo usan y las de PBKDF2 se migran al desbloquear sin perder nada', async () => {
+  const fresh = service();
+  await fresh.svc.authSetup('Maestra-Movil-123');
+  const created = JSON.parse((await fresh.store.read(AUTH_FILE))!);
+  assert.equal(created.kdf, 'argon2id');
+  assert.deepEqual(created.argon2, { m: 65536, t: 2, p: 1 });
+
+  const { svc, store } = service();
+  await fresh.svc.savePassword('Secreto-Antiguo-1', 'Antigua');
+  const vaultJson = await (fresh.svc as any).ops.exportJson(true);
+  await legacyPbkdf2Store(store, 'Maestra-Vieja-123', vaultJson);
+  const before = (await store.read(VAULT_FILE))!;
+  assert.equal(JSON.parse((await store.read(AUTH_FILE))!).kdf, undefined);
+
+  assert.deepEqual(await svc.authUnlock('mala-mala'), { ok: false, reason: 'invalid' });
+  assert.equal(JSON.parse((await store.read(AUTH_FILE))!).kdf, undefined, 'una contraseña incorrecta no migra nada');
+  assert.deepEqual(await svc.authUnlock('Maestra-Vieja-123'), { ok: true });
+  const after = JSON.parse((await store.read(AUTH_FILE))!);
+  assert.equal(after.kdf, 'argon2id');
+  assert.notEqual(await store.read(VAULT_FILE), before, 'la bóveda queda cifrada con la clave nueva');
+  assert.equal(await store.read(PENDING_VAULT_FILE), null);
+  assert.deepEqual((await svc.listPasswords()).map((e: any) => e.label), ['Antigua']);
+
+  // Tras bloquear, la misma contraseña abre con Argon2id y los datos siguen ahí.
+  await svc.sessionLock();
+  assert.deepEqual(await svc.authUnlock('Maestra-Vieja-123'), { ok: true });
+  assert.deepEqual((await svc.listPasswords()).map((e: any) => e.label), ['Antigua']);
+  assert.equal(await svc.authVerify('Maestra-Vieja-123'), true);
+});
+
+test('Argon2id: una migración interrumpida se completa en el siguiente desbloqueo', async () => {
+  const fresh = service();
+  await fresh.svc.authSetup('Maestra-Movil-123');
+  await fresh.svc.savePassword('Secreto-Antiguo-1', 'Antigua');
+  const { svc, store } = service();
+  await legacyPbkdf2Store(store, 'Maestra-Vieja-123', await (fresh.svc as any).ops.exportJson(true));
+  // La app se cierra justo después de guardar el kp-auth.json nuevo: queda la bóveda pendiente sin promover.
+  const write = store.write.bind(store);
+  let authWritten = false;
+  store.write = async (name: string, data: string) => {
+    if (authWritten && name === VAULT_FILE) throw new Error('corte');
+    await write(name, data);
+    if (name === AUTH_FILE) authWritten = true;
+  };
+  await svc.authUnlock('Maestra-Vieja-123');
+  store.write = write;
+  assert.notEqual(await store.read(PENDING_VAULT_FILE), null);
+  const again = new KeypingService('android', store, webCrypto, new FakeNative());
+  assert.equal((await again.authUnlock('Maestra-Vieja-123')).ok, true);
+  assert.equal(await store.read(PENDING_VAULT_FILE), null);
+  assert.deepEqual((await again.listPasswords()).map((e: any) => e.label), ['Antigua']);
+});
+
+test('Argon2id: parámetros fuera de rango o un KDF desconocido invalidan el archivo (nunca se baja a PBKDF2)', async () => {
+  const { svc, store } = service();
+  await svc.authSetup('Maestra-Movil-123');
+  await svc.sessionLock();
+  const good = JSON.parse((await store.read(AUTH_FILE))!);
+  for (const bad of [{ kdf: 'scrypt' }, { argon2: { m: 8, t: 1, p: 1 } }, { argon2: { m: 4_000_000, t: 1, p: 1 } }, { argon2: { m: 65536, t: 99, p: 1 } }, { argon2: null }]) {
+    await store.write(AUTH_FILE, JSON.stringify({ ...good, ...bad }));
+    const r = await new KeypingService('android', store, webCrypto, new FakeNative()).authUnlock('Maestra-Movil-123');
+    assert.equal(r.ok, false, JSON.stringify(bad));
+    await store.remove('kp-attempts.json'); // sin esperas entre casos
+  }
+  await store.write(AUTH_FILE, JSON.stringify(good));
+  assert.equal((await new KeypingService('android', store, webCrypto, new FakeNative()).authUnlock('Maestra-Movil-123')).ok, true);
+});

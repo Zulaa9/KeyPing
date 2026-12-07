@@ -93,6 +93,7 @@ import {
   hasLegacyKeyFile,
   removeLegacyKeyFile,
   deriveNewAuth,
+  authNeedsKdfUpgrade,
   commitAuth,
   verifyLegacyRendererCheck,
 } from './vault/crypto';
@@ -605,6 +606,15 @@ handle('keyping:auth:unlock', (password: unknown, legacyCheck?: LegacyCheck): Pr
         console.error('[main] post-unlock recovery failed', err?.message);
       }
       setSessionKey(key);
+      // Bóveda con la derivación anterior (PBKDF2): pasa a Argon2id con la misma contraseña. Si falla, la
+      // sesión sigue abierta con la clave de siempre y se reintenta en el próximo desbloqueo.
+      if (await authNeedsKdfUpgrade()) {
+        try {
+          await rekeyVault(key, password);
+        } catch (err: any) {
+          console.error('[main] KDF upgrade failed', err?.message);
+        }
+      }
       key.fill(0);
     } else {
       const res = await migrateFromLegacyKey(password, legacyCheck);
@@ -706,6 +716,47 @@ handle('keyping:auth:setupFromImport', async (raw: unknown, password: unknown): 
 });
 
 /**
+ * Deriva una clave nueva para `password` (sal nueva, Argon2id) y deja la bóveda, las copias de seguridad y el
+ * sello de la conexión con Claude cifrados con ella, en dos fases. Si algo falla antes de guardar kp-auth.json,
+ * nada cambia y se lanza el error; si falla después, el siguiente desbloqueo completa el cambio
+ * (recoverPendingVault). Lo usan el cambio de contraseña maestra y el paso de PBKDF2 a Argon2id.
+ */
+async function rekeyVault(currentKey: Buffer, password: string): Promise<void> {
+  const mcpWasOn = await getMcpEnabled().catch(() => false);
+  await withVaultLock(async () => {
+    const exists = await vaultFileExists();
+    const vault = exists ? await loadVault() : null; // ilegible -> aborta sin tocar nada
+    const { auth, key } = deriveNewAuth(password);
+    try {
+      if (vault) await writePendingVault(vault, key);
+      await commitAuth(auth);
+    } catch (err) {
+      await discardPendingVault();
+      key.fill(0);
+      throw err;
+    }
+    setSessionKey(key);
+    key.fill(0);
+    if (vault) {
+      try {
+        await promotePendingVault();
+      } catch {
+        await saveVault(vault);
+        await discardPendingVault();
+      }
+    }
+  });
+  // Las copias de seguridad pasan a la clave nueva, y el sello del ajuste de la conexión con Claude también
+  // (depende de la clave de la sesión, que acaba de cambiar).
+  try {
+    await withVaultLock(() => reencryptBackups(currentKey));
+    if (mcpWasOn) await setMcpEnabled(true);
+  } catch (err: any) {
+    console.error('[main] post-rekey maintenance failed', err?.message);
+  }
+}
+
+/**
  * Cambio de contraseña maestra en dos fases. Verifica la actual en el proceso principal.
  * Si algo falla antes de guardar kp-auth.json, nada cambia; si falla después, el siguiente
  * desbloqueo con la contraseña nueva completa el cambio (recoverPendingVault).
@@ -716,44 +767,11 @@ handle('keyping:auth:change', (current: unknown, next: unknown): Promise<AuthRes
   const currentKey = await verifyPasswordAndDeriveKey(current);
   if (!currentKey) return failAttempt();
   await attempts.reset();
-  const mcpWasOn = await getMcpEnabled().catch(() => false);
-
   try {
-    await withVaultLock(async () => {
-      const exists = await vaultFileExists();
-      const vault = exists ? await loadVault() : null; // ilegible -> aborta sin tocar nada
-      const { auth, key } = deriveNewAuth(next);
-      try {
-        if (vault) await writePendingVault(vault, key);
-        await commitAuth(auth);
-      } catch (err) {
-        await discardPendingVault();
-        key.fill(0);
-        throw err;
-      }
-      setSessionKey(key);
-      key.fill(0);
-      if (vault) {
-        try {
-          await promotePendingVault();
-        } catch {
-          await saveVault(vault);
-          await discardPendingVault();
-        }
-      }
-    });
+    await rekeyVault(currentKey, next);
   } catch (err: any) {
     console.error('[main] master password change failed', err?.message);
-    currentKey.fill(0);
     return { ok: false, reason: err instanceof VaultUnreadableError ? 'vault-unreadable' : 'error' };
-  }
-  // Las copias de seguridad pasan a la clave nueva, y el sello del ajuste de la conexión con Claude también
-  // (depende de la clave de la sesión, que acaba de cambiar).
-  try {
-    await withVaultLock(() => reencryptBackups(currentKey));
-    if (mcpWasOn) await setMcpEnabled(true);
-  } catch (err: any) {
-    console.error('[main] post-change maintenance failed', err?.message);
   } finally {
     currentKey.fill(0);
   }
