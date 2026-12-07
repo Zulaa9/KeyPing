@@ -163,10 +163,11 @@ export function safeFileName(value: unknown, max = 255): string {
     // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001f\u007f‪-‮⁦-⁩]/g, '')
     .replace(/[\\/:*?"<>|]/g, '_')
+    .slice(0, max)
     .replace(/^[.\s]+/, '')
-    .replace(/[.\s]+$/, '')
-    .slice(0, max);
-  return cleaned;
+    .replace(/[.\s]+$/, '');
+  // Nombres de dispositivo de Windows (CON, NUL, COM1...): con o sin extensión no se pueden crear como archivo.
+  return /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i.test(cleaned) ? `_${cleaned}` : cleaned;
 }
 
 export function sanitizeCustomFields(value: unknown, uuid: IdFactory, strictUrls = true): CustomField[] {

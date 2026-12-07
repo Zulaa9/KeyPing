@@ -244,3 +244,48 @@ test('Argon2id: parámetros fuera de rango o un KDF desconocido invalidan el arc
   await store.write(AUTH_FILE, JSON.stringify(good));
   assert.equal((await new KeypingService('android', store, webCrypto, new FakeNative()).authUnlock('Maestra-Movil-123')).ok, true);
 });
+
+test('una exportación nativa hecha antes de migrar o de cambiar la contraseña se sigue pudiendo importar', async () => {
+  const fresh = service();
+  await fresh.svc.authSetup('Maestra-Movil-123');
+  await fresh.svc.savePassword('Secreto-Antiguo-1', 'Antigua');
+  const { svc, store } = service();
+  await legacyPbkdf2Store(store, 'Maestra-Vieja-123', await (fresh.svc as any).ops.exportJson(true));
+  // Exportación nativa «de la 2.0»: cifrada con la clave PBKDF2 de entonces (la misma que cifra la bóveda antigua).
+  const nativeBefore = JSON.stringify({ data: (await store.read(VAULT_FILE))! });
+
+  assert.deepEqual(await svc.authUnlock('Maestra-Vieja-123'), { ok: true });
+  const auth = JSON.parse((await store.read(AUTH_FILE))!);
+  assert.equal(auth.kdf, 'argon2id');
+  assert.equal(auth.oldKeys.length, 1, 'la clave anterior queda guardada, cifrada con la nueva');
+  const afterMigration = await svc.exportVault('native', undefined, true);
+  const wrap = (base64: string) => JSON.stringify({ format: afterMigration.format, enc: 'native', vault: base64 });
+  assert.equal((await svc.parseImport(wrap(JSON.parse(nativeBefore).data))).entries.length, 1);
+
+  // Tras cambiar la contraseña siguen abriéndose las dos: la de PBKDF2 y la de la primera clave Argon2id.
+  assert.deepEqual(await svc.authChange('Maestra-Vieja-123', 'Maestra-Nueva-456'), { ok: true });
+  assert.equal(JSON.parse((await store.read(AUTH_FILE))!).oldKeys.length, 2);
+  assert.equal((await svc.parseImport(wrap(JSON.parse(nativeBefore).data))).entries.length, 1);
+  assert.equal((await svc.parseImport(wrap(afterMigration.base64!))).entries.length, 1);
+  await svc.sessionLock();
+  assert.deepEqual(await svc.authUnlock('Maestra-Nueva-456'), { ok: true });
+  assert.equal((await svc.parseImport(wrap(afterMigration.base64!))).entries.length, 1);
+
+  // Una exportación nativa de OTRA bóveda sigue sin abrirse.
+  const other = await fresh.svc.exportVault('native', undefined, true);
+  await assert.rejects(() => svc.parseImport(wrap(other.base64!)), /import-native-key-mismatch/);
+});
+
+test('dos desbloqueos a la vez no dejan una clave en memoria distinta de la del disco', async () => {
+  const fresh = service();
+  await fresh.svc.authSetup('Maestra-Movil-123');
+  await fresh.svc.savePassword('Secreto-Antiguo-1', 'Antigua');
+  const { svc, store } = service();
+  await legacyPbkdf2Store(store, 'Maestra-Vieja-123', await (fresh.svc as any).ops.exportJson(true));
+  const [a, b] = await Promise.all([svc.authUnlock('Maestra-Vieja-123'), svc.authUnlock('Maestra-Vieja-123')]);
+  assert.equal(a.ok && b.ok, true);
+  await svc.savePassword('Otra-Otra-22', 'Nueva');
+  await svc.sessionLock();
+  assert.deepEqual(await svc.authUnlock('Maestra-Vieja-123'), { ok: true });
+  assert.deepEqual((await svc.listPasswords()).map((e: any) => e.label).sort(), ['Antigua', 'Nueva']);
+});

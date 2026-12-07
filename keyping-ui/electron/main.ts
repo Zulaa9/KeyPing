@@ -94,6 +94,7 @@ import {
   removeLegacyKeyFile,
   deriveNewAuth,
   authNeedsKdfUpgrade,
+  previousVaultKeys,
   commitAuth,
   verifyLegacyRendererCheck,
 } from './vault/crypto';
@@ -278,8 +279,12 @@ const clipboardSessionManager = new ClipboardClearSessionManager({
 const autoUpdateService = new AutoUpdateService(() => BrowserWindow.getAllWindows(), isTrustedSender);
 
 /** Bloquea la sesión en el proceso principal: borra la clave y el portapapeles propio. */
+// Cambia cada vez que se bloquea: un desbloqueo o un cambio de clave que estuviera a medias no reabre la sesión.
+let lockGeneration = 0;
+
 function lockSession(notifyRenderer: boolean): void {
   const wasUnlocked = sessionUnlocked;
+  lockGeneration++;
   sessionUnlocked = false;
   clearSessionKey();
   pendingImport = null;
@@ -609,6 +614,10 @@ async function finishUnlock(): Promise<AuthResult> {
   sessionUnlocked = true;
   await attempts.reset();
   await runStartupMigrations().catch(err => console.error('[main] startup migration failed', err?.message));
+  // Copias de seguridad que quedaron con una clave anterior (un cambio de clave interrumpido): se recifran ahora.
+  await previousVaultKeys()
+    .then(keys => (keys.length ? withVaultLock(() => reencryptBackups(keys)) : 0))
+    .catch(err => console.error('[main] backup re-encryption failed', err?.message));
   if (await getMcpEnabled().catch(() => false)) await startMcp();
   return vaultReadableWarning();
 }
@@ -620,6 +629,7 @@ handle('keyping:auth:unlock', (password: unknown, legacyCheck?: LegacyCheck): Pr
   if (attempts.isCoolingDown()) return { ok: false, reason: 'cooldown', remainingMs: attempts.remainingMs() };
 
   let migrationWarning: 'legacy-unverified' | undefined;
+  const generation = lockGeneration;
   try {
     if (await hasAuthFile()) {
       const key = await verifyPasswordAndDeriveKey(password);
@@ -628,6 +638,11 @@ handle('keyping:auth:unlock', (password: unknown, legacyCheck?: LegacyCheck): Pr
         await postUnlockRecovery(key);
       } catch (err: any) {
         console.error('[main] post-unlock recovery failed', err?.message);
+      }
+      // Se bloqueó (suspensión, pantalla de bloqueo) mientras se derivaba la clave: no se abre la sesión.
+      if (generation !== lockGeneration) {
+        key.fill(0);
+        return { ok: false, reason: 'error' };
       }
       setSessionKey(key);
       // Bóveda con la derivación anterior (PBKDF2): pasa a Argon2id con la misma contraseña. Si falla, la
@@ -640,6 +655,10 @@ handle('keyping:auth:unlock', (password: unknown, legacyCheck?: LegacyCheck): Pr
         }
       }
       key.fill(0);
+      if (generation !== lockGeneration) {
+        clearSessionKey();
+        return { ok: false, reason: 'error' };
+      }
     } else {
       const res = await migrateFromLegacyKey(password, legacyCheck);
       if (!res.ok) return res;
@@ -745,38 +764,56 @@ handle('keyping:auth:setupFromImport', async (raw: unknown, password: unknown): 
  * nada cambia y se lanza el error; si falla después, el siguiente desbloqueo completa el cambio
  * (recoverPendingVault). Lo usan el cambio de contraseña maestra y el paso de PBKDF2 a Argon2id.
  */
-async function rekeyVault(currentKey: Buffer, password: string): Promise<void> {
+async function rekeyVault(currentKey: Buffer, password: string): Promise<boolean> {
+  const generation = lockGeneration;
   const mcpWasOn = await getMcpEnabled().catch(() => false);
-  await withVaultLock(async () => {
-    const exists = await vaultFileExists();
-    const vault = exists ? await loadVault() : null; // ilegible -> aborta sin tocar nada
-    const { auth, key } = deriveNewAuth(password);
-    try {
-      if (vault) await writePendingVault(vault, key);
-      await commitAuth(auth);
-    } catch (err) {
-      await discardPendingVault();
-      key.fill(0);
-      throw err;
-    }
-    setSessionKey(key);
-    key.fill(0);
-    if (vault) {
-      try {
-        await promotePendingVault();
-      } catch {
-        await saveVault(vault);
-        await discardPendingVault();
-      }
-    }
-  });
-  // Las copias de seguridad pasan a la clave nueva, y el sello del ajuste de la conexión con Claude también
-  // (depende de la clave de la sesión, que acaba de cambiar).
+  // La clave que se retira y las anteriores a ella se guardan en el kp-auth.json nuevo, cifradas con la clave
+  // nueva: las exportaciones nativas y las copias de seguridad hechas con ellas se siguen pudiendo abrir.
+  const previous = [Buffer.from(currentKey), ...(await previousVaultKeys())];
+  let stillOpen = true;
   try {
-    await withVaultLock(() => reencryptBackups(currentKey));
-    if (mcpWasOn) await setMcpEnabled(true);
-  } catch (err: any) {
-    console.error('[main] post-rekey maintenance failed', err?.message);
+    await withVaultLock(async () => {
+      const exists = await vaultFileExists();
+      const vault = exists ? await loadVault() : null; // ilegible -> aborta sin tocar nada
+      const { auth, key } = deriveNewAuth(password, previous);
+      try {
+        if (vault) await writePendingVault(vault, key);
+        await commitAuth(auth);
+      } catch (err) {
+        await discardPendingVault();
+        key.fill(0);
+        throw err;
+      }
+      // Si KeyPing se bloqueó mientras tanto (suspensión, pantalla de bloqueo, inactividad), el cambio se
+      // completa en disco pero la sesión sigue cerrada.
+      stillOpen = generation === lockGeneration;
+      if (stillOpen) setSessionKey(key);
+      key.fill(0);
+      if (vault) {
+        try {
+          await promotePendingVault();
+        } catch {
+          // Con la sesión cerrada se deja la bóveda pendiente: el próximo desbloqueo la promueve.
+          if (stillOpen) {
+            await saveVault(vault);
+            await discardPendingVault();
+          }
+        }
+      }
+    });
+    if (!stillOpen) return false;
+    // Las copias de seguridad pasan a la clave nueva, y el sello del ajuste de la conexión con Claude también
+    // (depende de la clave de la sesión, que acaba de cambiar). Si algo falla aquí, las copias se recifran en
+    // el próximo desbloqueo (la clave anterior va en kp-auth.json).
+    try {
+      await withVaultLock(() => reencryptBackups(previous));
+      if (mcpWasOn) await setMcpEnabled(true);
+    } catch (err: any) {
+      console.error('[main] post-rekey maintenance failed', err?.message);
+    }
+    return generation === lockGeneration;
+  } finally {
+    for (const k of previous) k.fill(0);
   }
 }
 
@@ -1328,22 +1365,35 @@ const mcpApi: StructureApi = {
   updateCredential: async (entryId, fieldId, patch) => { await updateCredentialMeta(entryId, fieldId, patch); notifyVaultChanged(); }
 };
 
-async function startMcp(): Promise<void> {
-  if (mcpHost?.running) return;
-  mcpHost = new McpHost({ dataDir: dataDir(), version: app.getVersion(), api: mcpApi });
-  try {
-    await mcpHost.start();
-    mcpError = '';
-  } catch (err: any) {
-    mcpError = String(err?.message || err);
-    mcpHost = null;
-  }
+// Arranques y paradas en serie: un bloqueo que llega mientras el servidor todavía está arrancando no puede dejar
+// uno escuchando sin dueño, ni una parada pendiente llevarse por delante un arranque posterior.
+let mcpQueue: Promise<void> = Promise.resolve();
+
+function startMcp(): Promise<void> {
+  mcpQueue = mcpQueue.then(async () => {
+    if (mcpHost?.running || !sessionUnlocked) return;
+    const host = new McpHost({ dataDir: dataDir(), version: app.getVersion(), api: mcpApi });
+    try {
+      await host.start();
+      mcpHost = host;
+      mcpError = '';
+    } catch (err: any) {
+      await host.stop().catch(() => undefined);
+      mcpError = String(err?.message || err);
+      mcpHost = null;
+    }
+  });
+  return mcpQueue;
 }
 
-async function stopMcp(): Promise<void> {
-  await mcpHost?.stop();
-  mcpHost = null;
-  mcpError = '';
+function stopMcp(): Promise<void> {
+  mcpQueue = mcpQueue.then(async () => {
+    const host = mcpHost;
+    mcpHost = null;
+    mcpError = '';
+    await host?.stop().catch(() => undefined);
+  });
+  return mcpQueue;
 }
 
 /** Configuración para Claude: el propio ejecutable de KeyPing en modo puente, por stdio. */

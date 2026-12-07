@@ -190,9 +190,12 @@ export function parseEnvText(text: string): EnvPair[] {
     const raw = lines[i];
     // El nombre debe ser una variable de entorno válida (la misma regla que al guardar y exportar, máx. 128):
     // «MI-VAR» o «a.b» no lo son y, guardadas, dejaban una credencial que ya no se podía editar.
-    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]{0,127})\s*[=:]\s?(.*)$/.exec(raw);
+    // Se reconoce la asignación con cualquier nombre «razonable» para consumir bien un valor de varias líneas,
+    // y después se descarta si el nombre no es válido: así sus líneas siguientes no se leen como variables.
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]{0,254})\s*[=:]\s?(.*)$/.exec(raw);
     if (!m || /^\s*#/.test(raw)) continue;
     const name = m[1];
+    const validName = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name);
     let rest = m[2];
     let value: string;
     const q = rest.trimStart()[0];
@@ -210,7 +213,7 @@ export function parseEnvText(text: string): EnvPair[] {
       else value = body.slice(0, end);
       // Como dotenv: dentro de comillas dobles solo se deshacen \n y \r (un \t se queda tal cual).
       if (q === '"') value = value.replace(/\\n/g, '\n').replace(/\\r/g, '\r');
-      out.push({ name, value, line: startLine + 1 });
+      if (validName) out.push({ name, value, line: startLine + 1 });
       continue;
     }
     // Comentario al final: primer « #» precedido de espacio. Búsqueda lineal: la expresión /\s+#.*$/
@@ -220,7 +223,7 @@ export function parseEnvText(text: string): EnvPair[] {
       if (k > 0 && /\s/.test(rest[k - 1])) { cut = k; break; }
     }
     value = (cut >= 0 ? rest.slice(0, cut) : rest).trim();
-    out.push({ name, value, line: i + 1 });
+    if (validName) out.push({ name, value, line: i + 1 });
   }
   return out;
 }

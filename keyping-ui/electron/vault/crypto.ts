@@ -64,7 +64,15 @@ export type AuthFileData = {
   /** Ausente: PBKDF2-HMAC-SHA512. */
   kdf?: typeof KDF_ARGON2ID;
   argon2?: Argon2Params;
+  /**
+   * Claves anteriores de esta bóveda, cada una cifrada con la clave actual (hex: IV + TAG + CIPHER del hex de la
+   * clave). Al pasar a Argon2id o cambiar la contraseña la clave cambia y la sal antigua desaparece: sin esto,
+   * las exportaciones nativas (.keyping) y las copias de seguridad hechas antes ya no se podrían abrir.
+   */
+  oldKeys?: string[];
 };
+
+const MAX_OLD_KEYS = 6;
 
 function getAuthFilePath(): string {
   return dataFile(AUTH_FILE);
@@ -92,7 +100,11 @@ async function loadAuthFile(): Promise<AuthFileData | null> {
       typeof parsed?.check !== 'string' ||
       typeof parsed?.iterations !== 'number'
     ) return null;
-    const base = { salt: parsed.salt, check: parsed.check, iterations: clampIterations(parsed.iterations) };
+    const base: AuthFileData = { salt: parsed.salt, check: parsed.check, iterations: clampIterations(parsed.iterations) };
+    if (Array.isArray(parsed.oldKeys)) {
+      const oldKeys = parsed.oldKeys.filter((k: unknown): k is string => typeof k === 'string' && /^[0-9a-f]{120,400}$/.test(k));
+      if (oldKeys.length) base.oldKeys = oldKeys.slice(0, MAX_OLD_KEYS);
+    }
     if (parsed.kdf === undefined) return base;
     // Un KDF desconocido o con parámetros fuera de rango no se interpreta como PBKDF2: el archivo no es válido.
     const argon2 = parsed.kdf === KDF_ARGON2ID ? parseArgon2Params(parsed.argon2) : null;
@@ -184,13 +196,51 @@ export async function verifyPasswordAndDeriveKey(password: string): Promise<Buff
  * Callers persist the auth record only after the vault encrypted with `key` is safely on disk
  * (two-phase commit used by setup, rotation and legacy migration).
  */
-export function deriveNewAuth(password: string): { auth: AuthFileData; key: Buffer } {
+export function deriveNewAuth(password: string, previousKeys: Buffer[] = []): { auth: AuthFileData; key: Buffer } {
   const salt = randomBytes(32);
   const argon2 = { ...ARGON2_DEFAULT };
   const auth: AuthFileData = { salt: salt.toString('hex'), iterations: AUTH_PBKDF2_ITER, check: '', kdf: KDF_ARGON2ID, argon2 };
   const key = deriveAuthKey(password, auth);
   auth.check = makeCheck(key);
+  // Las claves anteriores viajan en el mismo archivo (una sola escritura atómica), cifradas con la nueva.
+  const wrapped = previousKeys.slice(0, MAX_OLD_KEYS).map(k => encryptWithKey(k.toString('hex'), key).toString('hex'));
+  if (wrapped.length) auth.oldKeys = wrapped;
   return { auth, key };
+}
+
+/** Claves anteriores de la bóveda, descifradas con la clave de la sesión. Vacío si está bloqueada. */
+export async function previousVaultKeys(): Promise<Buffer[]> {
+  if (!sessionKey) return [];
+  const auth = await loadAuthFile();
+  const out: Buffer[] = [];
+  for (const wrapped of auth?.oldKeys ?? []) {
+    try {
+      const key = Buffer.from(decryptWithKey(Buffer.from(wrapped, 'hex'), sessionKey), 'hex');
+      if (key.length === KEY_LEN) out.push(key);
+    } catch {
+      /* envuelta con otra clave: no sirve */
+    }
+  }
+  return out;
+}
+
+/** Descifra con la clave de la sesión y, si no es de esa clave, con las anteriores de esta misma bóveda. */
+export async function decryptVaultOrPrevious(buf: Buffer): Promise<string> {
+  if (!sessionKey) throw new Error('No active session');
+  try {
+    return decryptWithKey(buf, sessionKey);
+  } catch (err) {
+    for (const key of await previousVaultKeys()) {
+      try {
+        return decryptWithKey(buf, key);
+      } catch {
+        /* siguiente */
+      } finally {
+        key.fill(0);
+      }
+    }
+    throw err;
+  }
 }
 
 /** true si la bóveda todavía deriva su clave con PBKDF2 y debe pasar a Argon2id. */

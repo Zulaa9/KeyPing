@@ -88,3 +88,15 @@ test('espera tras fallos: adelantar la hora del sistema no la acorta si hay relo
   await rebooted.reset();
   assert.equal(rebooted.remainingMs(), 0);
 });
+
+test('.env: un valor de varias líneas bajo un nombre no válido se descarta entero', () => {
+  const parsed = parseEnvText('MI-VAR="linea1\nFALSA=inyectada\nfin"\nBUENA=1\n');
+  assert.deepEqual(parsed.map(v => v.name), ['BUENA']);
+});
+
+test('nombre de adjunto: los nombres de dispositivo de Windows no se usan tal cual', () => {
+  assert.equal(safeFileName('CON'), '_CON');
+  assert.equal(safeFileName('nul.txt'), '_nul.txt');
+  assert.equal(safeFileName('consola.txt'), 'consola.txt');
+  assert.equal(safeFileName('x'.repeat(254) + '. '), 'x'.repeat(254));
+});

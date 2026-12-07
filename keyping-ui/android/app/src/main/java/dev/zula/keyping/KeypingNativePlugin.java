@@ -94,14 +94,20 @@ public class KeypingNativePlugin extends Plugin {
      */
     @PluginMethod
     public void monotonicClock(PluginCall call) {
-        JSObject ret = new JSObject();
-        ret.put("elapsed", SystemClock.elapsedRealtime());
         int boot = 0;
         try {
             boot = Settings.Global.getInt(getContext().getContentResolver(), Settings.Global.BOOT_COUNT, 0);
         } catch (Exception ignored) {
-            // Sin contador de arranques: 0 (el núcleo lo trata como «mismo arranque»).
+            // Sin contador de arranques.
         }
+        // Sin contador no se puede distinguir un arranque de otro: tras reiniciar, la espera guardada parecería
+        // enorme. La app usa entonces solo la hora del sistema, como antes.
+        if (boot <= 0) {
+            call.reject("no-boot-count");
+            return;
+        }
+        JSObject ret = new JSObject();
+        ret.put("elapsed", SystemClock.elapsedRealtime());
         ret.put("boot", boot);
         call.resolve(ret);
     }
@@ -139,8 +145,12 @@ public class KeypingNativePlugin extends Plugin {
                 if (!f.isFile() || DeviceSeal.WRAPPED_KEY_FILE.equals(name) || !SAFE_NAME.matcher(name).matches()) continue;
                 if (name.endsWith(".tmp")) { f.delete(); continue; } // resto de una escritura interrumpida
                 try {
-                    byte[] content = DeviceSeal.readAll(f);
-                    if (!DeviceSeal.isSealed(content)) DeviceSeal.writeAtomic(f, seal().seal(name, content));
+                    // Solo la cabecera: no se lee entera una bóveda ya sellada en cada arranque.
+                    byte[] head = new byte[8];
+                    int n;
+                    try (InputStream in = new FileInputStream(f)) { n = in.read(head); }
+                    if (DeviceSeal.isSealed(n > 0 ? java.util.Arrays.copyOf(head, n) : new byte[0])) continue;
+                    DeviceSeal.writeAtomic(f, seal().seal(name, DeviceSeal.readAll(f)));
                 } catch (Exception ignored) {
                     // Se deja sin tocar.
                 }

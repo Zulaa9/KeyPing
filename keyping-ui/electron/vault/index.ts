@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { loadVault, saveVault, checkVaultIntegrity, vaultFileExists, backupLegacyVault, backupVaultBeforeMerge } from './file';
 import { withVaultLock } from './fsutil';
 import type { VaultEntry, VaultData } from './types';
-import { encryptVault, decryptVault, loadOrCreateHmacKey, hmacSha256, sessionMac, sameMac } from './crypto';
+import { encryptVault, decryptVault, decryptVaultOrPrevious, loadOrCreateHmacKey, hmacSha256, sessionMac, sameMac } from './crypto';
 import { loadSettings, saveSettings, DEFAULT_MAX_HISTORY } from './settings';
 import { VaultOps } from '../../core/vault-ops';
 import type { EnvScope } from '../../core/env-export';
@@ -223,9 +223,9 @@ export async function parseImportPayload(raw: string, password?: string): Promis
     const buf = Buffer.from(kind.vault, 'base64');
     let json: string;
     try {
-      json = await decryptVault(buf);
+      json = await decryptVaultOrPrevious(buf);
     } catch {
-      // Exportación nativa: solo se puede abrir con la misma clave de sesión que la creó.
+      // Exportación nativa: solo se abre con la clave de esta bóveda (la actual o una anterior suya).
       throw new Error('import-native-key-mismatch');
     }
     const b = bundleFromJson(json);
@@ -247,7 +247,7 @@ export async function importVaultFromEncrypted(base64: string): Promise<number> 
   if (typeof base64 !== 'string') throw new Error('invalid-import-file');
   let json: string;
   try {
-    json = await decryptVault(Buffer.from(base64, 'base64'));
+    json = await decryptVaultOrPrevious(Buffer.from(base64, 'base64'));
   } catch {
     throw new Error('import-native-key-mismatch');
   }

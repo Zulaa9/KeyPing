@@ -18,8 +18,11 @@ import {
   deriveLegacyMasterKey,
   hasAuthFile,
   authNeedsKdfUpgrade,
+  previousVaultKeys,
+  decryptVaultOrPrevious,
 } from '../vault/crypto';
 import {
+  reencryptBackups,
   loadVault,
   saveVault,
   vaultPath,
@@ -371,4 +374,33 @@ test('auth: las bóvedas nuevas usan Argon2id y las de PBKDF2 se siguen abriendo
     await fs.writeFile(file, JSON.stringify({ salt: salt.toString('hex'), iterations: 600_000, check, ...bad }));
     assert.equal(await verifyPasswordAndDeriveKey('maestra vieja'), null, JSON.stringify(bad));
   }
+});
+
+test('auth: la clave anterior queda envuelta con la nueva y abre lo que se cifró con ella', async () => {
+  const first = deriveNewAuth('maestra uno');
+  await commitAuth(first.auth);
+  setSessionKey(first.key);
+  const oldExport = encryptWithKey('{"entries":[]}', first.key);
+  await fs.writeFile(path.join(dir, 'keyping-vault.kp.bak-1'), encryptWithKey('copia antigua', first.key));
+  assert.deepEqual(await previousVaultKeys(), []);
+
+  const second = deriveNewAuth('maestra dos', [first.key]);
+  assert.equal(second.auth.oldKeys?.length, 1);
+  await commitAuth(second.auth);
+  setSessionKey(second.key);
+  const prev = await previousVaultKeys();
+  assert.equal(prev.length, 1);
+  assert.ok(prev[0].equals(first.key));
+  assert.equal(await decryptVaultOrPrevious(oldExport), '{"entries":[]}');
+  await assert.rejects(() => decryptVaultOrPrevious(encryptWithKey('x', randomBytes(32))));
+
+  // La copia de seguridad se recifra con la clave actual aunque el cambio de clave se hubiera interrumpido antes.
+  assert.equal(await reencryptBackups(prev), 1);
+  assert.equal(decryptWithKey(await fs.readFile(path.join(dir, 'keyping-vault.kp.bak-1')), second.key), 'copia antigua');
+  assert.equal(await reencryptBackups(prev), 0, 'una copia que ya es de la clave actual no se toca');
+
+  // Un kp-auth.json con oldKeys manipuladas no rompe nada: simplemente no hay claves anteriores.
+  await fs.writeFile(path.join(dir, 'kp-auth.json'), JSON.stringify({ ...second.auth, oldKeys: ['zz', 5, 'ab'.repeat(80)] }));
+  assert.deepEqual(await previousVaultKeys(), []);
+  clearSessionKey();
 });

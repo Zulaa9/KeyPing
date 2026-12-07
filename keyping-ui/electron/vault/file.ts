@@ -206,7 +206,8 @@ export async function backupVaultBeforeMerge(): Promise<boolean> {
  * la sal de la clave anterior desaparece con el kp-auth.json antiguo, y además seguían protegidas solo por
  * la contraseña que se acaba de retirar. Una copia que no se abre con `oldKey` se deja como está.
  */
-export async function reencryptBackups(oldKey: Buffer): Promise<number> {
+export async function reencryptBackups(oldKeys: Buffer | Buffer[]): Promise<number> {
+  const keys = Array.isArray(oldKeys) ? oldKeys : [oldKeys];
   let names: string[] = [];
   try {
     names = await fs.readdir(dataFile('.'));
@@ -218,11 +219,20 @@ export async function reencryptBackups(oldKey: Buffer): Promise<number> {
     if (!name.startsWith(`${VAULT_FILE}.bak-`) || name.endsWith('.tmp')) continue;
     try {
       const buf = await fs.readFile(dataFile(name));
-      const json = decryptWithKey(buf, oldKey);
+      let json: string | null = null;
+      for (const key of keys) {
+        try {
+          json = decryptWithKey(buf, key);
+          break;
+        } catch {
+          /* no es de esta clave */
+        }
+      }
+      if (json === null) continue; // ya es de la clave actual, de otra o ilegible: no se toca
       await atomicWriteFile(dataFile(name), await encryptVault(json));
       done++;
     } catch {
-      /* cifrada con otra clave o ilegible: no se toca */
+      /* no se pudo leer o escribir: se reintenta en el próximo desbloqueo */
     }
   }
   return done;

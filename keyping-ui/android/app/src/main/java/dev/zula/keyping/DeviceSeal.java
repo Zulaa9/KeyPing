@@ -109,10 +109,51 @@ final class DeviceSeal {
         }
         // Sin clave envuelta: solo se crea una nueva al escribir. Si hubiera archivos sellados con una clave que
         // ya no está, generar otra no los recupera y abrirlos fallará con un error claro.
-        if (!createIfMissing) throw new GeneralSecurityException("device-key-missing");
+        if (!createIfMissing || sealedFilesExist()) throw new GeneralSecurityException("device-key-missing");
         byte[] key = new byte[KEY_LEN];
         random.nextBytes(key);
-        SecretKey master = keystoreKey(true);
+        byte[] wrapped;
+        try {
+            wrapped = wrap(key, keystoreKey(true));
+        } catch (GeneralSecurityException | RuntimeException e) {
+            // Una clave del Keystore que se generó pero no funciona (pasa en algunos chips StrongBox) todavía no
+            // protege nada: se descarta y se crea otra en el entorno seguro normal.
+            deleteKeystoreKey();
+            wrapped = wrap(key, generate(false));
+        }
+        writeAtomic(file, wrapped);
+        dataKey = key;
+        return dataKey;
+    }
+
+    /** Hay datos sellados con una clave que ya no está: crear otra los daría por perdidos para siempre. */
+    private boolean sealedFilesExist() {
+        File[] files = dir.listFiles();
+        if (files == null) return false;
+        byte[] head = new byte[MAGIC_SEALED.length];
+        for (File f : files) {
+            if (!f.isFile() || WRAPPED_KEY_FILE.equals(f.getName())) continue;
+            try (InputStream in = new FileInputStream(f)) {
+                if (in.read(head) == head.length && isSealed(head)) return true;
+            } catch (IOException ignored) {
+                // No se puede leer: no cuenta.
+            }
+        }
+        return false;
+    }
+
+    private void deleteKeystoreKey() {
+        try {
+            KeyStore store = KeyStore.getInstance(KEYSTORE);
+            store.load(null);
+            store.deleteEntry(KEY_ALIAS);
+        } catch (Exception ignored) {
+            // No existía.
+        }
+    }
+
+    /** Envuelve la clave de datos y comprueba que el Keystore la devuelve igual. */
+    private byte[] wrap(byte[] key, SecretKey master) throws GeneralSecurityException {
         Cipher cipher = Cipher.getInstance(AES_GCM);
         // El Keystore genera el IV (no admite uno elegido por la app con las opciones por defecto).
         cipher.init(Cipher.ENCRYPT_MODE, master);
@@ -126,9 +167,7 @@ final class DeviceSeal {
         if (!Arrays.equals(check.doFinal(wrapped, MAGIC_WRAPPED.length + IV_LEN, wrapped.length - MAGIC_WRAPPED.length - IV_LEN), key)) {
             throw new GeneralSecurityException("keystore-roundtrip");
         }
-        writeAtomic(file, wrapped);
-        dataKey = key;
-        return dataKey;
+        return wrapped;
     }
 
     private SecretKey keystoreKey(boolean createIfMissing) throws GeneralSecurityException, IOException {

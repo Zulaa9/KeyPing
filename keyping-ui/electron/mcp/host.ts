@@ -110,13 +110,14 @@ export class McpHost {
           send({ type: 'challenge', nonce: hostNonce, proof: mcpProof(this.token, 'host', clientNonce, hostNonce) });
           return;
         }
-        clearTimeout(authTimer);
         if (hostNonce && msg?.type === 'auth' && this.token && sameProof(msg.proof, mcpProof(this.token, 'client', clientNonce, hostNonce))) {
+          clearTimeout(authTimer);
           authed = true;
           send({ type: 'auth', ok: true });
         } else {
-          send({ type: 'auth', ok: false });
-          socket.end();
+          // Se cierra del todo: con end() un cliente que no cerrase su lado seguiría ocupando un hueco.
+          socket.end(JSON.stringify({ type: 'auth', ok: false }) + '\n', () => socket.destroy());
+          setTimeout(() => socket.destroy(), 500).unref();
         }
         return;
       }
