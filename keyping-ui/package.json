@@ -127,7 +127,7 @@
     "@angular/core": "20.3.35",
     "@angular/forms": "20.3.35",
     "@angular/platform-browser": "20.3.35",
-    "@angular/router": "20.3.35",
+    "@angular/router": "22.3.2",
     "@noble/hashes": "1.8.0",
     "electron-updater": "^6.8.11",
     "rxjs": "~7.8.0",
