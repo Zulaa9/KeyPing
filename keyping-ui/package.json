@@ -121,7 +121,7 @@
     ]
   },
   "dependencies": {
-    "@angular/animations": "20.3.35",
+    "@angular/animations": "22.3.2",
     "@angular/common": "20.3.35",
     "@angular/compiler": "20.3.35",
     "@angular/core": "20.3.35",
