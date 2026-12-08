@@ -13,6 +13,11 @@ type KeypingNativePlugin = {
   saveFile(o: { filename: string; data: string }): Promise<{ ok: boolean }>;
   shareFile(o: { filename: string; data: string }): Promise<{ ok: boolean }>;
   pickFile(): Promise<{ ok: boolean; name?: string; data?: string; error?: 'too-large' | 'read-error' }>;
+  monotonicClock(): Promise<{ elapsed: number; boot: number }>;
+  biometricStatus(): Promise<{ available: boolean; enabled: boolean }>;
+  biometricEnable(o: { secret: string; title: string; cancel: string }): Promise<{ ok: boolean }>;
+  biometricUnlock(o: { title: string; cancel: string }): Promise<{ ok: boolean; secret?: string }>;
+  biometricDisable(): Promise<void>;
   addListener(event: 'paused', fn: () => void): Promise<unknown>;
 };
 
@@ -21,6 +26,15 @@ const Native = registerPlugin<KeypingNativePlugin>('KeypingNative');
 export const PLATFORM_TARGET = 'mobile' as const;
 
 export async function installPlatform(): Promise<void> {
+  // Reloj del dispositivo que no se puede cambiar desde los ajustes. Se lee una vez y se avanza con
+  // performance.now(); si este se queda corto (la app en reposo), la espera solo puede alargarse, nunca acortarse.
+  let base: { elapsed: number; boot: number; at: number } | null = null;
+  try {
+    const c = await Native.monotonicClock();
+    if (Number.isFinite(c.elapsed)) base = { elapsed: c.elapsed, boot: Number(c.boot) || 0, at: performance.now() };
+  } catch {
+    base = null; // plataforma sin el método (iOS): se usa solo la hora del sistema
+  }
   installMobileBridge(
     Capacitor.getPlatform(),
     {
@@ -33,7 +47,18 @@ export async function installPlatform(): Promise<void> {
       // En el móvil la app se bloquea en cuanto pasa a segundo plano, que es justo cuando se va a pegar
       // en otra app: el portapapeles no se vacía al bloquear, solo a los 20 s (copySensitive).
       clearClipboardIfOwned: async () => {},
-      openExternal: async url => (await Native.openExternal({ url })).ok
+      openExternal: async url => (await Native.openExternal({ url })).ok,
+      monotonicClock: () => (base ? { t: base.elapsed + (performance.now() - base.at), boot: base.boot } : null),
+      // Solo Android: en iOS el plugin no tiene estos métodos y status() falla -> «no disponible».
+      biometric: Capacitor.getPlatform() !== 'android' ? undefined : {
+        status: () => Native.biometricStatus(),
+        enable: async (secret, p) => (await Native.biometricEnable({ secret, title: p.title, cancel: p.cancel })).ok === true,
+        unlock: async p => {
+          const r = await Native.biometricUnlock({ title: p.title, cancel: p.cancel });
+          return r.ok && typeof r.secret === 'string' ? r.secret : null;
+        },
+        disable: () => Native.biometricDisable()
+      }
     },
     {
       saveExportFile: async (filename, data, how) =>

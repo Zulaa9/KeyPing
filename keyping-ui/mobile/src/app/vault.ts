@@ -88,7 +88,7 @@ export function folderLabel(path: string | undefined): string {
   return (path || '').split('/').filter(Boolean).join(' › ');
 }
 
-export type Phase = 'loading' | 'setup' | 'locked' | 'unlocked';
+export type Phase = 'loading' | 'setup' | 'locked' | 'unlocked' | 'unreadable';
 
 const AUTOLOCK_KEY = 'kp-mobile-autolock-min';
 export const AUTOLOCK_OPTIONS = [1, 5, 15] as const;
@@ -143,7 +143,13 @@ export class VaultStore {
     for (const ev of ['pointerdown', 'keydown', 'input', 'scroll'] as const) {
       document.addEventListener(ev, () => this.bumpIdle(), { passive: true, capture: true });
     }
-    this.phase.set((await this.svc.hasVault()) ? 'locked' : 'setup');
+    try {
+      this.phase.set((await this.svc.hasVault()) ? 'locked' : 'setup');
+    } catch {
+      // El almacenamiento existe pero no se puede leer (por ejemplo, falta la clave de este dispositivo). No se
+      // ofrece crear una bóveda nueva: se escribiría encima de los datos.
+      this.phase.set('unreadable');
+    }
   }
 
   onLock(fn: () => void): void {

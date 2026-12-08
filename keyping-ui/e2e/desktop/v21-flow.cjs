@@ -15,6 +15,18 @@ const MASTER = 'Ficticia-Maestra-2026';
 const results = [];
 const step = (n, ok, d = '') => { results.push({ n, ok }); console.log(`${ok ? 'PASS' : 'FAIL'} ${n}${d ? ' — ' + d : ''}`); };
 
+// La copia pasa por un proceso auxiliar (Windows) y, en el .env, por verificar la contraseña maestra: se espera
+// a que el portapapeles tenga lo esperado en lugar de un tiempo fijo.
+async function clipboardText(app, wanted) {
+  let text = '';
+  for (let i = 0; i < 40; i++) {
+    text = await app.evaluate(({ clipboard }) => clipboard.readText());
+    if (wanted(text)) break;
+    await new Promise(r => setTimeout(r, 250));
+  }
+  return text;
+}
+
 (async () => {
   const app = await electron.launch({
     executablePath: require('electron'),
@@ -104,8 +116,7 @@ const step = (n, ok, d = '') => { results.push({ n, ok }); console.log(`${ok ? '
   const hits = await win.locator('.cred-hits .hit').count();
   step('búsqueda por credencial', hits >= 2, String(hits));
   await win.locator('.cred-hits .hit button').first().click();
-  await win.waitForTimeout(300);
-  const clip = await app.evaluate(({ clipboard }) => clipboard.readText());
+  const clip = await clipboardText(app, t => t.startsWith('EAAG'));
   step('copiar credencial desde la búsqueda', clip.startsWith('EAAG'), clip.slice(0, 4) + '…');
   await win.screenshot({ path: path.join(shots, '02-buscar-meta-token.png') });
   await win.locator('.search-bar input').fill('');
@@ -120,8 +131,7 @@ const step = (n, ok, d = '') => { results.push({ n, ok }); console.log(`${ok ? '
   await win.locator('.kp-modal input[name="envpwd"]').fill(MASTER);
   await win.screenshot({ path: path.join(shots, '03-env-nemulo-produccion.png') });
   await win.locator('.kp-modal button[type="submit"]').click();
-  await win.waitForTimeout(500);
-  const env = await app.evaluate(({ clipboard }) => clipboard.readText());
+  const env = await clipboardText(app, t => t.includes('WHATSAPP_TOKEN='));
   step('.env copiado sin el token de pruebas', env.includes('WHATSAPP_TOKEN=EAAGficticioProd') && !env.includes('Pruebas000'), '');
   await win.keyboard.press('Escape');
 

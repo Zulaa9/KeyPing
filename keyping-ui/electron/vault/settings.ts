@@ -10,6 +10,13 @@ type StoredSettings = {
   maxHistoryPerEntry?: number;
   /** Conexión con Claude (MCP de estructura). Apagada por defecto. */
   mcpEnabled?: boolean;
+  /**
+   * Sello de `mcpEnabled` hecho con la clave de la sesión (ver sessionMac en crypto.ts). Este archivo va en
+   * claro: sin el sello, otro programa del equipo podría encender la conexión editándolo.
+   */
+  mcpMac?: string;
+  /** Permitir capturas de pantalla de la ventana (por defecto, bloqueadas en la app instalada). */
+  allowScreenCapture?: boolean;
 };
 
 function settingsPath(): string {
@@ -29,10 +36,12 @@ export async function loadSettings(): Promise<Required<StoredSettings>> {
     const parsed = JSON.parse(raw) as StoredSettings;
     return {
       maxHistoryPerEntry: clampHistory(parsed.maxHistoryPerEntry ?? DEFAULT_MAX_HISTORY),
-      mcpEnabled: parsed.mcpEnabled === true
+      mcpEnabled: parsed.mcpEnabled === true,
+      mcpMac: typeof parsed.mcpMac === 'string' && parsed.mcpMac.length <= 128 ? parsed.mcpMac : '',
+      allowScreenCapture: parsed.allowScreenCapture === true
     };
   } catch {
-    return { maxHistoryPerEntry: DEFAULT_MAX_HISTORY, mcpEnabled: false };
+    return { maxHistoryPerEntry: DEFAULT_MAX_HISTORY, mcpEnabled: false, mcpMac: '', allowScreenCapture: false };
   }
 }
 
@@ -41,7 +50,9 @@ export async function saveSettings(partial: StoredSettings): Promise<Required<St
   const current = await loadSettings();
   const next: Required<StoredSettings> = {
     maxHistoryPerEntry: clampHistory(partial.maxHistoryPerEntry ?? current.maxHistoryPerEntry),
-    mcpEnabled: typeof partial.mcpEnabled === 'boolean' ? partial.mcpEnabled : current.mcpEnabled
+    mcpEnabled: typeof partial.mcpEnabled === 'boolean' ? partial.mcpEnabled : current.mcpEnabled,
+    mcpMac: typeof partial.mcpMac === 'string' ? partial.mcpMac : current.mcpMac,
+    allowScreenCapture: typeof partial.allowScreenCapture === 'boolean' ? partial.allowScreenCapture : current.allowScreenCapture
   };
   await atomicWriteFile(settingsPath(), JSON.stringify(next));
   return next;

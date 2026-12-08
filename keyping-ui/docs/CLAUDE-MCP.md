@@ -34,7 +34,14 @@ con «Importar .env», que clasifica las variables en el propio equipo).
   ventanas, habla MCP por stdio y reenvía las llamadas a la app abierta. (`ELECTRON_RUN_AS_NODE` no sirve: el fuse
   `runAsNode` está desactivado a propósito.)
 - El puente se identifica con un token aleatorio que la app escribe al activarse en `keyping-mcp-token` (0600) y borra
-  al apagarse. Sin token no se atiende nada.
+  al apagarse. Sin token no se atiende nada. El token no viaja nunca por la conexión: la app y el puente se
+  demuestran mutuamente que lo conocen (HMAC con valores aleatorios de un solo uso), de modo que un programa que
+  ocupe el nombre de la tubería no lo recibe.
+- La conexión solo está abierta con la bóveda desbloqueada: al bloquear se cierra y el token se borra. El ajuste
+  va sellado con la clave de la sesión; cambiarlo a mano en el archivo de ajustes no la activa.
+- En Windows, Electron escribe una línea en blanco por la salida estándar al arrancar el puente, antes del primer
+  mensaje. Los clientes MCP (probado con el SDK oficial, el que usan Claude Desktop y Claude Code) la descartan y
+  siguen; no se puede evitar desde la app.
 - Con KeyPing bloqueado, Claude no ve nada. Cada cambio abre un cuadro nativo «Permitir / No permitir» y, si se
   rechaza, no se toca la bóveda.
 

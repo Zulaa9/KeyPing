@@ -11,6 +11,9 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PersistableBundle;
+import android.os.SystemClock;
+import android.content.SharedPreferences;
+import android.provider.Settings;
 
 import androidx.activity.result.ActivityResult;
 import androidx.core.content.FileProvider;
@@ -46,17 +49,157 @@ public class KeypingNativePlugin extends Plugin {
     private static final Pattern SAFE_NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$");
     private static final Pattern SAFE_EXPORT = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.(kpenc|keyping)$");
 
+    private static final String PREFS = "keyping-native";
+    private static final String PREF_CLIP_PENDING = "clipPending";
+
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable pendingClear;
+    private DeviceSeal seal;
+    private BiometricVault biometric;
     private String pendingSaveData;
+
+    private SharedPreferences prefs() {
+        return getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    /**
+     * Al arrancar: si la app se cerró (o el sistema la mató) con un secreto todavía en el portapapeles, la
+     * limpieza programada murió con el proceso; se hace ahora. También se borra la última exportación que
+     * quedó en caché para compartir.
+     */
+    @Override
+    public void load() {
+        super.load();
+        try {
+            if (prefs().getBoolean(PREF_CLIP_PENDING, false)) clearIfOwned();
+        } catch (Exception ignored) {
+            // Sin acceso al portapapeles en este momento: se reintenta en la próxima copia o arranque.
+        }
+        clearExportCache();
+        sealExistingFiles();
+    }
+
+    // ---------------- Desbloqueo con huella ----------------
+
+    private synchronized BiometricVault biometric() {
+        if (biometric == null) biometric = new BiometricVault(getContext().getApplicationContext());
+        return biometric;
+    }
+
+    @PluginMethod
+    public void biometricStatus(PluginCall call) {
+        JSObject res = new JSObject();
+        boolean available = biometric().available();
+        res.put("available", available);
+        res.put("enabled", available && biometric().enabled());
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void biometricEnable(PluginCall call) {
+        biometric().enable(getActivity(), call.getString("secret"), call.getString("title"), call.getString("cancel"), secret -> {
+            JSObject res = new JSObject();
+            res.put("ok", secret != null);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void biometricUnlock(PluginCall call) {
+        biometric().unlock(getActivity(), call.getString("title"), call.getString("cancel"), secret -> {
+            JSObject res = new JSObject();
+            res.put("ok", secret != null);
+            if (secret != null) res.put("secret", secret);
+            call.resolve(res);
+        });
+    }
+
+    @PluginMethod
+    public void biometricDisable(PluginCall call) {
+        biometric().disable();
+        call.resolve();
+    }
+
+    private void clearExportCache() {
+        try {
+            File[] old = new File(getContext().getCacheDir(), EXPORT_DIR).listFiles();
+            if (old != null) for (File f : old) f.delete();
+        } catch (Exception ignored) {
+            // Nada que borrar.
+        }
+    }
+
+    /**
+     * Reloj que no se puede cambiar desde los ajustes del teléfono: milisegundos desde el arranque (cuenta
+     * también el tiempo en reposo) y número de arranques. Lo usa el retardo por intentos fallidos, que con la
+     * hora del sistema se saltaba adelantando el reloj.
+     */
+    @PluginMethod
+    public void monotonicClock(PluginCall call) {
+        int boot = 0;
+        try {
+            boot = Settings.Global.getInt(getContext().getContentResolver(), Settings.Global.BOOT_COUNT, 0);
+        } catch (Exception ignored) {
+            // Sin contador de arranques.
+        }
+        // Sin contador no se puede distinguir un arranque de otro: tras reiniciar, la espera guardada parecería
+        // enorme. La app usa entonces solo la hora del sistema, como antes.
+        if (boot <= 0) {
+            call.reject("no-boot-count");
+            return;
+        }
+        JSObject ret = new JSObject();
+        ret.put("elapsed", SystemClock.elapsedRealtime());
+        ret.put("boot", boot);
+        call.resolve(ret);
+    }
 
     // ---------------- Almacenamiento privado (Context.getFilesDir()/keyping) ----------------
 
     private File dataFile(String name) throws IOException {
         if (name == null || !SAFE_NAME.matcher(name).matches()) throw new IOException("invalid-name");
+        // La clave del dispositivo es solo del sello: la app web no la lee ni la escribe.
+        if (DeviceSeal.WRAPPED_KEY_FILE.equals(name) || name.endsWith(".tmp")) throw new IOException("invalid-name");
+        return new File(dataDir(), name);
+    }
+
+    private File dataDir() throws IOException {
         File dir = new File(getContext().getFilesDir(), DATA_DIR);
         if (!dir.exists() && !dir.mkdirs()) throw new IOException("mkdir-failed");
-        return new File(dir, name);
+        return dir;
+    }
+
+    private synchronized DeviceSeal seal() throws IOException {
+        if (seal == null) seal = new DeviceSeal(getContext(), dataDir());
+        return seal;
+    }
+
+    /**
+     * Los archivos que dejó una versión anterior (sin sello) se sellan al arrancar. Si alguno falla se queda
+     * como estaba: se sigue pudiendo leer y se sellará la próxima vez que la app lo escriba.
+     */
+    private void sealExistingFiles() {
+        try {
+            File[] files = dataDir().listFiles();
+            if (files == null) return;
+            for (File f : files) {
+                String name = f.getName();
+                if (!f.isFile() || DeviceSeal.WRAPPED_KEY_FILE.equals(name) || !SAFE_NAME.matcher(name).matches()) continue;
+                if (name.endsWith(".tmp")) { f.delete(); continue; } // resto de una escritura interrumpida
+                try {
+                    // Solo la cabecera: no se lee entera una bóveda ya sellada en cada arranque.
+                    byte[] head = new byte[8];
+                    int n;
+                    try (InputStream in = new FileInputStream(f)) { n = in.read(head); }
+                    if (DeviceSeal.isSealed(n > 0 ? java.util.Arrays.copyOf(head, n) : new byte[0])) continue;
+                    DeviceSeal.writeAtomic(f, seal().seal(name, DeviceSeal.readAll(f)));
+                } catch (Exception ignored) {
+                    // Se deja sin tocar.
+                }
+            }
+        } catch (Exception ignored) {
+            // Sin carpeta de datos todavía: nada que sellar.
+        }
     }
 
     @PluginMethod
@@ -67,11 +210,13 @@ public class KeypingNativePlugin extends Plugin {
             if (!f.exists()) {
                 ret.put("data", JSObject.NULL);
             } else {
-                try (InputStream in = new FileInputStream(f)) {
-                    ret.put("data", new String(readAll(in), StandardCharsets.UTF_8));
-                }
+                ret.put("data", new String(seal().open(f.getName(), DeviceSeal.readAll(f)), StandardCharsets.UTF_8));
             }
             call.resolve(ret);
+        } catch (java.security.GeneralSecurityException e) {
+            // El archivo existe pero no se puede abrir con la clave de este dispositivo. Nunca se contesta
+            // «no hay datos»: la app ofrecería crear una bóveda nueva encima.
+            call.reject("device-key-error");
         } catch (Exception e) {
             call.reject("read-error");
         }
@@ -83,15 +228,7 @@ public class KeypingNativePlugin extends Plugin {
         try {
             File f = dataFile(call.getString("name"));
             String data = call.getString("data", "");
-            File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
-            try (FileOutputStream out = new FileOutputStream(tmp)) {
-                out.write(data.getBytes(StandardCharsets.UTF_8));
-                out.getFD().sync();
-            }
-            if (!tmp.renameTo(f)) {
-                tmp.delete();
-                throw new IOException("rename-failed");
-            }
+            DeviceSeal.writeAtomic(f, seal().seal(f.getName(), data.getBytes(StandardCharsets.UTF_8)));
             call.resolve();
         } catch (Exception e) {
             call.reject("write-error");
@@ -126,6 +263,7 @@ public class KeypingNativePlugin extends Plugin {
         }
         clip.getDescription().setExtras(extras);
         cm.setPrimaryClip(clip);
+        prefs().edit().putBoolean(PREF_CLIP_PENDING, true).apply();
         if (pendingClear != null) handler.removeCallbacks(pendingClear);
         pendingClear = this::clearIfOwned;
         handler.postDelayed(pendingClear, ttl);
@@ -145,6 +283,7 @@ public class KeypingNativePlugin extends Plugin {
 
     private void clearIfOwned() {
         pendingClear = null;
+        prefs().edit().putBoolean(PREF_CLIP_PENDING, false).apply();
         ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
         ClipDescription desc = cm.getPrimaryClipDescription();
         // Si el sistema no deja leer la descripción (app en segundo plano), se borra igualmente:
@@ -316,6 +455,21 @@ public class KeypingNativePlugin extends Plugin {
     }
 
     // ---------------- Ciclo de vida ----------------
+
+    @Override
+    protected void handleOnDestroy() {
+        // La actividad se cierra: la limpieza programada no llegaría a ejecutarse.
+        if (pendingClear != null) {
+            handler.removeCallbacks(pendingClear);
+            try {
+                clearIfOwned();
+            } catch (Exception ignored) {
+                // Queda marcada como pendiente y se limpia en el próximo arranque (load).
+            }
+        }
+        clearExportCache();
+        super.handleOnDestroy();
+    }
 
     @Override
     protected void handleOnPause() {

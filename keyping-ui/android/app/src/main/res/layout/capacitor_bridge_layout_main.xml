@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sustituye al diseño de Capacitor (mismo nombre) para usar KeypingWebView: un WebView que pide al teclado
+     que no aprenda lo que se escribe y que no participa en el autorrelleno del sistema. -->
+<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    tools:context="com.getcapacitor.BridgeActivity"
+    >
+
+    <dev.zula.keyping.KeypingWebView
+        android:id="@+id/webview"
+        android:layout_width="fill_parent"
+        android:layout_height="fill_parent"
+        android:filterTouchesWhenObscured="true"
+        android:importantForAutofill="noExcludeDescendants" />
+
+</androidx.coordinatorlayout.widget.CoordinatorLayout>

@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { loadVault, saveVault, checkVaultIntegrity, vaultFileExists, backupLegacyVault, backupVaultBeforeMerge } from './file';
 import { withVaultLock } from './fsutil';
 import type { VaultEntry, VaultData } from './types';
-import { encryptVault, decryptVault, loadOrCreateHmacKey, hmacSha256 } from './crypto';
+import { encryptVault, decryptVault, decryptVaultOrPrevious, loadOrCreateHmacKey, hmacSha256, sessionMac, sameMac } from './crypto';
 import { loadSettings, saveSettings, DEFAULT_MAX_HISTORY } from './settings';
 import { VaultOps } from '../../core/vault-ops';
 import type { EnvScope } from '../../core/env-export';
@@ -144,12 +144,43 @@ export async function getHistorySettings(): Promise<{ maxHistoryPerEntry: number
 }
 
 /** Conexión con Claude (MCP de estructura): apagada por defecto. */
+const MCP_SETTING_LABEL = 'mcp-enabled';
+
+/**
+ * Solo cuenta como encendida si el ajuste lleva el sello de la sesión actual: con la bóveda bloqueada, o si
+ * alguien editó keyping-settings.json a mano, es «apagada». El sello incluye un valor guardado dentro de la
+ * bóveda que cambia en cada encendido o apagado: un keyping-settings.json antiguo (de cuando estaba
+ * encendida) no sirve para volver a encenderla.
+ */
 export async function getMcpEnabled(): Promise<boolean> {
-  return (await loadSettings()).mcpEnabled;
+  const s = await loadSettings();
+  if (!s.mcpEnabled || !s.mcpMac) return false;
+  let nonce: string | null = null;
+  try {
+    nonce = await ops.settingsNonce();
+  } catch {
+    return false;
+  }
+  return !!nonce && sameMac(s.mcpMac, sessionMac(`${MCP_SETTING_LABEL}|${nonce}`));
 }
 
 export async function setMcpEnabled(enabled: boolean): Promise<boolean> {
-  return (await saveSettings({ mcpEnabled: enabled === true })).mcpEnabled;
+  const on = enabled === true;
+  if (on && !sessionMac(MCP_SETTING_LABEL)) throw new Error('Session locked');
+  // Al apagar con la bóveda bloqueada no se puede cambiar el valor, pero tampoco hace falta: sin sello no cuenta.
+  const nonce = await ops.settingsNonce(true).catch(() => null);
+  const mac = on && nonce ? sessionMac(`${MCP_SETTING_LABEL}|${nonce}`) : '';
+  if (on && !mac) throw new Error('Session locked');
+  await saveSettings({ mcpEnabled: on, mcpMac: mac || '' });
+  return getMcpEnabled();
+}
+
+export async function getAllowScreenCapture(): Promise<boolean> {
+  return (await loadSettings()).allowScreenCapture;
+}
+
+export async function setAllowScreenCapture(allow: boolean): Promise<boolean> {
+  return (await saveSettings({ allowScreenCapture: allow === true })).allowScreenCapture;
 }
 
 export async function updateHistorySettings(maxHistoryPerEntry: number): Promise<{ maxHistoryPerEntry: number }> {
@@ -170,8 +201,7 @@ export async function exportEncryptedVault(includeHistory = true): Promise<{ buf
 
 export async function exportVaultWithPassword(password: string, includeHistory = true): Promise<MasterExportPayload> {
   const json = await ops.exportJson(includeHistory);
-  const { salt, iterations, data: encData } = await encryptMasterExport(json, password, nodeCrypto);
-  return { format: portableFormatFor(JSON.parse(json)), enc: 'master', iterations, salt, data: encData };
+  return encryptMasterExport(json, password, nodeCrypto);
 }
 
 export type ParsedImport = {
@@ -204,9 +234,9 @@ export async function parseImportPayload(raw: string, password?: string): Promis
     const buf = Buffer.from(kind.vault, 'base64');
     let json: string;
     try {
-      json = await decryptVault(buf);
+      json = await decryptVaultOrPrevious(buf);
     } catch {
-      // Exportación nativa: solo se puede abrir con la misma clave de sesión que la creó.
+      // Exportación nativa: solo se abre con la clave de esta bóveda (la actual o una anterior suya).
       throw new Error('import-native-key-mismatch');
     }
     const b = bundleFromJson(json);
@@ -228,7 +258,7 @@ export async function importVaultFromEncrypted(base64: string): Promise<number> 
   if (typeof base64 !== 'string') throw new Error('invalid-import-file');
   let json: string;
   try {
-    json = await decryptVault(Buffer.from(base64, 'base64'));
+    json = await decryptVaultOrPrevious(Buffer.from(base64, 'base64'));
   } catch {
     throw new Error('import-native-key-mismatch');
   }

@@ -17,7 +17,7 @@ function bridge(config) {
   const p = spawn(config.command, [...config.args, ...(process.getuid?.() === 0 ? ['--no-sandbox'] : [])], { env: { ...process.env, ...config.env, KEYPING_USER_DATA_DIR: '' }, stdio: ['pipe', 'pipe', 'inherit'] });
   let buf = ''; const waiting = new Map();
   p.stdout.setEncoding('utf8'); p.on('exit', c => { for (const r of waiting.values()) r({ result: { isError: true, content: [{ text: 'bridge exited ' + c }] } }); });
-  p.stdout.on('data', c => { buf += c; let i; while ((i = buf.indexOf('\n')) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1); waiting.get(m.id)?.(m); } });
+  p.stdout.on('data', c => { buf += c; let i; while ((i = buf.indexOf('\n')) >= 0) { const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue; const m = JSON.parse(line); waiting.get(m.id)?.(m); } });
   let id = 0;
   const call = (method, params) => new Promise(res => { const n = ++id; waiting.set(n, res); p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: n, method, params }) + '\n'); });
   return { call, close: () => p.stdin.end() };
@@ -74,7 +74,8 @@ function bridge(config) {
 
   await win.evaluate(() => window.keyping.sessionLock());
   const locked = await b.call('tools/call', { name: 'keyping_get_structure', arguments: {} });
-  step('bloqueada: Claude no ve nada', locked.result.isError === true && /locked/.test(locked.result.content[0].text));
+  // Al bloquear, la conexión se cierra del todo: el puente contesta que hay que abrir y desbloquear KeyPing.
+  step('bloqueada: Claude no ve nada', locked.result.isError === true && /locked|unlock/.test(locked.result.content[0].text) && !/WHATSAPP_TOKEN|Meta/.test(locked.result.content[0].text));
   b.close();
   await app.close();
   const b2 = bridge(status.config);

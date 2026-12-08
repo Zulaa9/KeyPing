@@ -1,4 +1,5 @@
 /* You can add global styles to this file, and also import other style files */
+@use 'sass:meta';
 :root {
   --bg:#0f1115; --card:#161a22; --text:#e6e9ef; --muted:#9aa3b2;
   --accent:#4aa3ff; --warn:#ffcc66; --danger:#ff6b6b; --ok:#6bff9d; --border:#2a2f3a; --btn:#1a1f2a;
@@ -13,7 +14,7 @@ body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,system-ui
 .muted{color:var(--muted)}
 
 /* Estilos globales adicionales de la app (scrollbars, etc.) */
-@import 'app/app';
+@include meta.load-css('app/app');
 
 /* Aviso tras desbloquear (bóveda ilegible o migración sin verificador) */
 /* Fijo sobre el contenido: las vistas tienen su propio contenedor con scroll. */

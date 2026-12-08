@@ -47,13 +47,12 @@ test('vault written by desktop 1.3.1 opens unchanged with the current desktop co
     assert.equal(report.status, 'ok');
     // 2.0: copia de la bóveda 1.x antes de escribir el esquema nuevo, idéntica byte a byte.
     assert.ok(existsSync(path.join(dir, 'keyping-vault.kp.bak-1')), 'copia previa a la migración');
-    // Sin funciones nuevas, la exportación sigue siendo v2 y la abre 1.3.1.
+    // 2.1: la exportación con contraseña es siempre v4 (Argon2id); 1.3.1 la rechaza por el nombre del formato.
     const exp = await cur.vault.exportVaultWithPassword('Export-Ficticio-1');
-    assert.equal(exp.format, 'keyping-export-v2');
-    // Con funciones nuevas, v3: 1.3.1 lo rechaza con error en vez de importar a medias.
+    assert.equal(exp.format, 'keyping-export-v4');
     await cur.vault.addPasswordToVault('sk-ficticia-1', { label: 'Clave', kind: 'apiKey', folder: 'Empresa/API', envName: 'CLAVE' });
     const exp3 = await cur.vault.exportVaultWithPassword('Export-Ficticio-1');
-    assert.equal(exp3.format, 'keyping-export-v3');
+    assert.equal(exp3.format, 'keyping-export-v4');
     cur.crypto.clearSessionKey();
     cur.paths.setDataDirForTests(null);
 

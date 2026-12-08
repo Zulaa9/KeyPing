@@ -49,7 +49,13 @@ Para una compilación de pruebas: `KEYPING_ALLOW_NO_UPDATE_KEY=1` (esa build nun
    gh release upload vX.Y.Z ../rel/latest-linux.yml --repo Zulaa9/KeyPing --clobber
    ```
    La firma solo se hace si el AppImage descargado coincide con el yml.
-4. Comprueba lo publicado: descarga los dos yml de la release y
+4. **Android** (en tu equipo): con las cuatro variables `KEYPING_ANDROID_*` definidas, `npm run android:release`.
+   El script se niega a entregar el APK si no va firmado con el certificado de subida de siempre
+   (`d0ab38d4…05bffa0b`, el publicado en `keyping-ui/docs/MOVIL.md`): con otro, Android no lo instala encima de
+   la versión anterior y quien actualiza tendría que desinstalar y perder los datos del teléfono. Para rotar la
+   clave a propósito, `KEYPING_ANDROID_CERT_SHA256=<nueva huella>`. Sube `KeyPing-X.Y.Z.apk` y regenera
+   `SHA256SUMS.txt`.
+5. Comprueba lo publicado: descarga los dos yml de la release y
    `npm run update:verify -- latest.yml latest-linux.yml` → debe decir `OK` en ambos.
 
 Mientras el yml no esté subido firmado, las instalaciones 1.3.0+ simplemente no ven la
@@ -66,6 +72,29 @@ actualización como instalable (muestran el aviso de firma); no hay riesgo.
 
 Si la clave privada se filtra: publica cuanto antes una versión firmada con ella que solo
 confíe en una clave nueva, y avisa en el README de la release.
+
+## Firma Authenticode del instalador de Windows (opcional)
+
+No hay certificado de firma de código en el proyecto, así que el `.exe` sale sin firmar y SmartScreen avisa.
+Si algún día lo hay, no hace falta tocar nada del repositorio: electron-builder firma solo cuando encuentra
+`CSC_LINK` (ruta o base64 del `.pfx`) y `CSC_KEY_PASSWORD` en el entorno de `npm run build`. Compruébalo antes
+de subirlo:
+
+```powershell
+(Get-AuthenticodeSignature dist\build\KeyPing-Setup-X.Y.Z.exe).Status   # debe decir Valid
+```
+
+Firma el instalador **antes** de `npm run update:sign`: firmar cambia el archivo y su SHA-512. La versión de
+Microsoft Store (`npm run dist:store`) la firma la propia tienda y no muestra el aviso.
+
+## Avisos para las notas de la 2.1
+
+- La bóveda pasa a Argon2id en el primer desbloqueo. Después **no se abre con KeyPing 2.0 o anterior**; esas
+  versiones dirán que la contraseña es incorrecta (desde la 2.1 el mensaje es «actualiza KeyPing»).
+- Las exportaciones con contraseña son `keyping-export-v4` (Argon2id). KeyPing 2.0 y anteriores las rechazan
+  por el nombre del formato; la 2.1 sigue importando las v2 y v3.
+- Android: mínimo Android 10. El APK de la 2.x no se instala encima de la 1.3.1 (clave de firma distinta):
+  exportar, desinstalar, instalar e importar.
 
 ## Límites
 

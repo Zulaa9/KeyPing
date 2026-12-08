@@ -50,8 +50,8 @@ pierda si el sistema cierra o bloquea la app mientras se está en el navegador.
 ## 2 bis. Apps en el teléfono, firma y descarga
 
 - `npm run android:apk` (depuración) instala **otra app**, `dev.zula.keyping.pruebas` («KeyPing pruebas»), con sus
-  propios datos: las pruebas nunca tocan la bóveda de la app normal. Con `-PkeypingUso` se genera `dev.zula.keyping`
-  firmada con la clave de depuración (uso personal; una versión de Play o firmada con otra clave no se instala encima:
+  propios datos: las pruebas nunca tocan la bóveda de la app normal. Con `./gradlew assembleUso` (en `android/`) se genera
+  `dev.zula.keyping` no depurable, firmada con la clave de depuración si no hay clave de release (uso personal; una versión de Play o firmada con otra clave no se instala encima:
   exportar `.kpenc`, desinstalar, instalar y restaurar).
 - `versionName`/`versionCode` salen de `package.json` (`mayor*10000 + menor*100 + parche`; 1.3.1 → 10301).
 - `npm run android:release` → `dist/build/KeyPing-<versión>.apk`, solo si están `KEYPING_ANDROID_KEYSTORE`,
@@ -67,19 +67,33 @@ pierda si el sistema cierra o bloquea la app mientras se está en el navegador.
 
 ## 3. Formato de exportación (portabilidad)
 
-El único formato portable es **v2 `.kpenc`**, idéntico en escritorio 1.3.1 y en móvil (no se ha cambiado nada):
+El formato portable es el `.kpenc`, idéntico en escritorio y en móvil. Desde la 2.1 se escribe **v4** (Argon2id):
 
 ```json
-{ "format": "keyping-export-v2", "enc": "master", "iterations": 600000,
+{ "format": "keyping-export-v4", "enc": "master", "kdf": "argon2id", "argon2": { "m": 65536, "t": 2, "p": 1 },
   "salt": "<base64, 16 bytes>", "data": "<base64: iv(12) || tag(16) || ciphertext>" }
 ```
 
-- Clave: PBKDF2-HMAC-SHA256 sobre la contraseña de exportación (UTF-8), 32 bytes, `iterations` del fichero
-  (se aceptan 100 000–2 000 000). Cifrado AES-256-GCM.
+- Clave: Argon2id sobre la contraseña de exportación (UTF-8), 32 bytes, con los parámetros del fichero (se
+  rechazan por debajo del mínimo o por encima del tope de `core/kdf.ts`). Cifrado AES-256-GCM. Un archivo
+  exportado se puede atacar sin límite de intentos: por eso usa lo mismo que la bóveda.
+- Se siguen importando los v2 y v3 de versiones anteriores (`iterations`, PBKDF2-HMAC-SHA256, 100 000–2 000 000).
+  La 2.0 y la 1.3.1 rechazan un v4 por el nombre del formato.
 - Texto claro: `JSON.stringify({ entries, hashVersion })`. Los `hash` de las entradas se recalculan al importar con
   la clave HMAC de cada dispositivo, así que no hace falta compartir secretos de la bóveda.
-- La bóveda interna sigue igual: `kp-auth.json` (PBKDF2-HMAC-SHA512, 600 000 iteraciones, sal 32 bytes),
-  `keyping-vault` AES-256-GCM, `kp-hash` HMAC. En móvil van en el almacenamiento privado de la app.
+- La bóveda interna: `kp-auth.json` (desde la 2.1, Argon2id con 64 MiB y 2 pasadas, sal de 32 bytes; las bóvedas
+  anteriores, PBKDF2-HMAC-SHA512 con 600 000 iteraciones, se migran solas al desbloquear),
+  `keyping-vault` AES-256-GCM, `kp-hash` HMAC. En móvil van en el almacenamiento privado de la app y, en Android,
+  sellados además con una clave del Keystore que no sale del teléfono (`DeviceSeal.java`): una copia de esos
+  archivos no sirve en otro dispositivo. Para pasar los datos a otro teléfono se usa la exportación `.kpenc`.
+  Si el Keystore perdiera la clave, la app muestra un aviso y no ofrece crear otra bóveda encima.
+- **Desbloqueo con huella** (Android, opcional, apagado por defecto; `BiometricVault.java`): al activarlo en
+  Ajustes, la clave de la sesión se cifra con otra clave del Keystore que exige biometría fuerte en cada uso (sin
+  periodo de gracia ni PIN) y que queda invalidada al registrar una huella nueva. Se apaga sola al cambiar la
+  contraseña maestra (la clave cambia). La contraseña maestra sigue siendo necesaria en esos casos y para llevar
+  los datos a otro dispositivo. Probado en el Nothing Phone con huella real: activar, arranque en frío y abrir.
+- **iOS**: `ios/` es solo el proyecto de Capacitor; no hay plugin nativo `KeypingNative` para iOS, así que la app
+  no funciona allí todavía (ni almacenamiento, ni sello, ni huella).
 - Errores distinguidos: contraseña incorrecta, fichero truncado, manipulado (etiqueta GCM), formato desconocido y
   exportación nativa no portable (`import-native-key-mismatch`).
 
@@ -111,7 +125,8 @@ El único formato portable es **v2 `.kpenc`**, idéntico en escritorio 1.3.1 y e
 5. Segundo plano → bloqueada; en recientes, miniatura oculta; capturas negras (FLAG_SECURE).
 6. Exportar con «Guardar» y con «Compartir»; importar ese fichero en el escritorio 1.3.1.
 7. `dumpsys package dev.zula.keyping` sin permiso INTERNET; copia de seguridad en la nube desactivada.
-8. Rendimiento de PBKDF2 600 000 en el móvil (desbloqueo e importación).
+8. Rendimiento de Argon2id (64 MiB, 2 pasadas) en el desbloqueo y de PBKDF2 600 000 en la importación. En un
+   Nothing Phone (Android 17) el desbloqueo tarda unos 1,5 s.
 
 Comandos: instalar Android SDK (platform 36, build-tools, platform-tools) y JDK 21; `npm ci`;
 `npm run android:apk` → `android/app/build/outputs/apk/debug/app-debug.apk`; `adb install -r <apk>`.

@@ -167,6 +167,8 @@ export type SimilarityMatch = {
   score: number; // 0..100
 };
 
+const MAX_COMPARE_LENGTH = 256;
+
 export function findMostSimilar(
   candidatePwd: string,
   entries: readonly VaultEntry[]
@@ -179,7 +181,9 @@ export function findMostSimilar(
   for (const e of entries) {
     // Solo contraseñas: una API key o una nota no son «contraseñas parecidas» (2.0).
     if (e.kind && e.kind !== 'password') continue;
-    const norm = e.normalized || '';
+    // La candidata ya llega recortada; se recorta igual el lado de la bóveda para que una importación con
+    // miles de «contraseñas» de 4096 caracteres no haga cada comprobación O(n·m) sobre matrices enormes.
+    const norm = (e.normalized || '').slice(0, MAX_COMPARE_LENGTH);
     if (!norm) continue;
 
     const score = similarityScoreNormalized(candidateNorm, norm);

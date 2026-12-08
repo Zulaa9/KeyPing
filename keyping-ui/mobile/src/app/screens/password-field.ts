@@ -73,7 +73,8 @@ export class PasswordField implements OnInit, OnDestroy {
   readonly value = model('');
   readonly autoGenerate = input(false);
   readonly copyable = input(true);
-  readonly show = signal(true);
+  // Oculta por defecto: se enseña con el botón del ojo.
+  readonly show = signal(false);
   readonly opts = signal<GeneratorOptions>(loadGenOptions());
   readonly check = signal<Check | null>(null);
   private timer?: ReturnType<typeof setTimeout>;

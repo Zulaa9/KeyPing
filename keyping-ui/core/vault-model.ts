@@ -143,6 +143,33 @@ function sanitizeFieldType(value: unknown): CustomFieldType {
  * Campos personalizados: nombre obligatorio, enlaces solo http(s) seguros (si no, `invalid-url:*`),
  * ids estables (se generan con `uuid` si faltan o se repiten).
  */
+/**
+ * Id aceptable para una entrada o un campo que llega de fuera (importación, interfaz): corto, de un alfabeto
+ * cerrado y que no coincida con una propiedad heredada de los objetos (`constructor`, `toString`, `__proto__`…),
+ * porque la interfaz indexa objetos planos por id.
+ */
+export function isSafeId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(value) && !(value in Object.prototype);
+}
+
+/**
+ * Nombre de archivo de un adjunto: sin separadores de ruta, caracteres de control ni caracteres reservados de
+ * Windows, y sin puntos ni espacios al principio o al final. Un nombre importado como `..\..\Inicio\x.bat` no
+ * debe proponer esa ruta al guardar. Devuelve '' si no queda nada.
+ */
+export function safeFileName(value: unknown, max = 255): string {
+  if (typeof value !== 'string') return '';
+  const cleaned = value
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f‪-‮⁦-⁩]/g, '')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .slice(0, max)
+    .replace(/^[.\s]+/, '')
+    .replace(/[.\s]+$/, '');
+  // Nombres de dispositivo de Windows (CON, NUL, COM1...): con o sin extensión no se pueden crear como archivo.
+  return /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i.test(cleaned) ? `_${cleaned}` : cleaned;
+}
+
 export function sanitizeCustomFields(value: unknown, uuid: IdFactory, strictUrls = true): CustomField[] {
   if (!Array.isArray(value)) return [];
   const out: CustomField[] = [];
@@ -158,7 +185,7 @@ export function sanitizeCustomFields(value: unknown, uuid: IdFactory, strictUrls
     if (type === 'url' && v) {
       v = strictUrls ? normalizeStoredUrl(v) || '' : (tryNormalizeStoredUrl(v) || '');
     }
-    let id = typeof (raw as any).id === 'string' && (raw as any).id && (raw as any).id.length <= 128 ? (raw as any).id : uuid();
+    let id = isSafeId((raw as any).id) ? (raw as any).id as string : uuid();
     if (ids.has(id)) id = uuid();
     ids.add(id);
     const field: CustomField = { id, name, type, value: v };
@@ -287,7 +314,7 @@ export function sanitizeAttachmentMeta(value: unknown): AttachmentMeta[] {
     ids.add(id);
     out.push({
       id,
-      name: optText(raw.name, 255) || 'archivo',
+      name: safeFileName(raw.name) || 'archivo',
       mime: optText(raw.mime, 128) || 'application/octet-stream',
       size: typeof raw.size === 'number' && raw.size >= 0 ? Math.round(raw.size) : 0,
       addedAt: optTimestamp(raw.addedAt) ?? 0,
@@ -400,6 +427,7 @@ export function parseVaultJson(json: string, uuid: IdFactory): VaultData {
 export function copyVaultExtras(raw: any, data: VaultData, uuid: IdFactory): void {
   if (typeof raw?.schemaVersion === 'number' && Number.isFinite(raw.schemaVersion)) data.schemaVersion = raw.schemaVersion;
   if (Array.isArray(raw?.folders)) data.folders = sanitizeFolderList(raw.folders);
+  if (typeof raw?.settingsNonce === 'string' && /^[A-Za-z0-9-]{16,64}$/.test(raw.settingsNonce)) data.settingsNonce = raw.settingsNonce;
   if (Array.isArray(raw?.templates)) data.templates = sanitizeTemplates(raw.templates, uuid);
   if (raw?.attachments && typeof raw.attachments === 'object' && !Array.isArray(raw.attachments)) {
     const blobs: Record<string, string> = {};
@@ -571,7 +599,8 @@ export function mapImportedEntries(
   const idMap = new Map<string, string>();
   const usedIds = new Set<string>();
   for (const raw of rawEntries) {
-    const oldId = typeof raw.id === 'string' && raw.id ? raw.id : null;
+    // Un id que no pasa isSafeId (demasiado largo, «__proto__», «constructor»…) se trata como ausente.
+    const oldId = isSafeId(raw.id) ? raw.id : null;
     if (!oldId || idMap.has(oldId)) continue;
     const newId = opts.keepIds && !usedIds.has(oldId) ? oldId : uuid();
     usedIds.add(newId);
@@ -590,7 +619,7 @@ export function mapImportedEntries(
       continue;
     }
 
-    const oldId = typeof raw.id === 'string' && raw.id ? raw.id : null;
+    const oldId = isSafeId(raw.id) ? raw.id : null;
     let id = oldId ? idMap.get(oldId)! : uuid();
     if (seen.has(id)) id = uuid();
     seen.add(id);

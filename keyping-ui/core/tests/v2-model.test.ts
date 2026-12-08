@@ -57,8 +57,16 @@ test('folders: mover, fusionar, borrar sin perder entradas', () => {
 test('.env: comillas y duplicados', () => {
   assert.equal(envQuote('sk_live_123-abc'), 'sk_live_123-abc');
   assert.equal(envQuote('a b"c'), "'a b\"c'");
-  assert.equal(envQuote('l1\nl2'), "'l1\nl2'");
-  assert.equal(envQuote("it's"), '`it\'s`');
+  assert.equal(envQuote('l1\nl2'), '"l1\\nl2"');
+  // Con barras no cabe entre comillas dobles: comillas simples, salvo que una línea parezca otra variable.
+  assert.equal(envQuote('a\\b\nfin'), "'a\\b\nfin'");
+  assert.equal(envQuote('a\\b\nPATH=/tmp/x'), null);
+  assert.equal(envQuote('x\nPATH=/tmp/x'), '"x\\nPATH=/tmp/x"');
+  assert.equal(envQuote("it's"), '"it\'s"');
+  // Nunca comillas invertidas: en un shell que haga `source` del archivo ejecutarían órdenes.
+  assert.equal(envQuote("a'b$(id)"), null);
+  assert.equal(envQuote("a'b`id`"), null);
+  assert.equal(envQuote('a\0b'), null);
   assert.equal(envQuote('a\r\nb'), null);
   const out = formatEnv([
     { name: 'A', value: '1', entryId: 'x', source: 'secret' },
@@ -184,13 +192,13 @@ test('export/import 2.0: v3 con adjuntos y carpetas; v2 si no hay nada nuevo', a
   await withDesktopVault(async ({ vault }) => {
     await vault.addPasswordToVault('Solo-Contraseña-1!', { label: 'Antigua', folder: 'Juegos' });
     const plain = await vault.exportVaultWithPassword('Export-Ficticio-1');
-    assert.equal(plain.format, 'keyping-export-v2', 'sin funciones nuevas sigue siendo compatible con 1.x');
+    assert.equal(plain.format, 'keyping-export-v4');
 
     const e = await vault.addPasswordToVault('', { label: 'Doc', kind: 'document', folder: 'Empresa/Tienda' });
     await vault.addAttachment(e.id, { name: 'a.txt', dataBase64: Buffer.from('hola').toString('base64') });
     await vault.createFolder('Empresa/Vacía');
     payload = await vault.exportVaultWithPassword('Export-Ficticio-1');
-    assert.equal(payload.format, 'keyping-export-v3');
+    assert.equal(payload.format, 'keyping-export-v4');
     assert.equal(classifyImport(JSON.stringify(payload)).kind, 'master');
   });
   await withDesktopVault(async ({ vault }) => {
@@ -251,9 +259,8 @@ test('móvil: alta por tipo, campos ocultos fuera de la lista y .kpenc v3 entre 
   const svc = new KeypingService('android', new MemoryStore(), webCrypto, native);
   await svc.authSetup('Maestra-Movil-123');
 
-  // Sin nada de 2.0 se exporta en v2 (lo abre KeyPing 1.3).
   await svc.savePassword('Gato-Azul-77!', 'Correo', undefined, undefined, undefined, undefined, 'Personal');
-  assert.equal((await svc.exportVault('master', 'Maestra-Movil-123')).format, 'keyping-export-v2');
+  assert.equal((await svc.exportVault('master', 'Maestra-Movil-123')).format, 'keyping-export-v4');
 
   const key = await svc.createEntry('sk-ficticia-1', {
     kind: 'apiKey', label: 'Proveedor', folder: 'Empresa/API', envName: 'PROVEEDOR_KEY', tags: ['produccion'],
@@ -285,7 +292,7 @@ test('móvil: alta por tipo, campos ocultos fuera de la lista y .kpenc v3 entre 
     await vault.createFolder('Empresa/Vacía');
     payload = await vault.exportVaultWithPassword('Export-Ficticio-1');
   });
-  assert.equal(payload.format, 'keyping-export-v3');
+  assert.equal(payload.format, 'keyping-export-v4');
   const pre = await svc.parseImport(JSON.stringify(payload), 'Export-Ficticio-1');
   assert.equal(pre.entries.length, 1);
   await svc.importVault('merge', [{ idx: 0 }]);
@@ -297,8 +304,7 @@ test('móvil: alta por tipo, campos ocultos fuera de la lista y .kpenc v3 entre 
   const integ = await svc.checkVaultIntegrity();
   assert.equal(integ.issues.find((i: any) => i.code === 'attachment-missing'), undefined, 'adjunto íntegro: sin aviso');
 
-  // Y del móvil de vuelta: ahora sí v3.
-  assert.equal((await svc.exportVault('master', 'Maestra-Movil-123')).format, 'keyping-export-v3');
+  assert.equal((await svc.exportVault('master', 'Maestra-Movil-123')).format, 'keyping-export-v4');
   svc.lockNow();
   assert.equal(await svc.getFieldValue(key.id, hidden.id), null, 'bloqueado no da valores');
 });

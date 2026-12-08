@@ -87,6 +87,11 @@ export type VaultData = {
   templates?: EntryTemplate[];
   /** Contenido de los adjuntos en base64, por id. Va cifrado con el resto de la bóveda. */
   attachments?: Record<string, string>;
+  /**
+   * Valor aleatorio que cambia cada vez que se enciende o apaga un ajuste sellado (la conexión con Claude).
+   * Al ir dentro de la bóveda cifrada, restaurar un keyping-settings.json antiguo ya no vuelve a encenderlo.
+   */
+  settingsNonce?: string;
 };
 
 export type VaultIntegrityIssueCode =

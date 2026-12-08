@@ -1,7 +1,8 @@
 // Servicio KeyPing para plataformas sin proceso principal (móvil). Implementa el mismo contrato
 // que el preload del escritorio (window.keyping) con el núcleo compartido:
-//   - autenticación: kp-auth.json { salt, iterations, check } con PBKDF2-HMAC-SHA512 (600 000)
-//     y AES-256-GCM, igual que electron/vault/crypto.ts;
+//   - autenticación: kp-auth.json { salt, iterations, check, kdf, argon2 } con Argon2id (core/kdf.ts; las bóvedas
+//     anteriores, PBKDF2-HMAC-SHA512 con 600 000 iteraciones, se migran al desbloquear) y AES-256-GCM, igual que
+//     electron/vault/crypto.ts;
 //   - bóveda: keyping-vault.kp = iv(12) || tag(16) || AES-256-GCM(JSON), guardada en base64;
 //   - exportación/importación: core/export-format.ts (idéntica al escritorio).
 // La clave de sesión solo existe en memoria mientras la bóveda está desbloqueada.
@@ -40,6 +41,7 @@ import { findMostSimilar } from './similarity';
 import { safeExternalHref } from './url-utils';
 import { ATTACHMENT_PREVIEW_MIME, metaFrom, publicFields, toPublic } from './public-entry';
 import type { ImportExtras } from './vault-ops';
+import { KDF_ARGON2ID, argon2idKeyAsync, isNewerAuthFile, newVaultArgon2, parseArgon2Params, type Argon2Params } from './kdf';
 
 export const AUTH_FILE = 'kp-auth.json';
 export const VAULT_FILE = 'keyping-vault.kp';
@@ -73,13 +75,33 @@ export type NativeServices = {
   clearClipboardIfOwned(): Promise<void>;
   /** Abre un enlace http(s) ya validado en el navegador del sistema. */
   openExternal(href: string): Promise<boolean>;
+  /** Reloj monótono del dispositivo (opcional): hace que el retardo por intentos no dependa de la hora del sistema. */
+  monotonicClock?: () => { t: number; boot: number } | null;
+  /** Desbloqueo con huella o cara (opcional; solo donde el sistema guarda la clave en hardware). */
+  biometric?: BiometricServices;
 };
+
+/**
+ * El sistema guarda `secret` cifrado con una clave de hardware que solo funciona tras una autenticación
+ * biométrica, y que deja de valer si se registra una huella nueva. La app nunca ve la huella.
+ */
+export type BiometricServices = {
+  status(): Promise<{ available: boolean; enabled: boolean }>;
+  /** Pide la huella y guarda el secreto. false si se cancela o falla. */
+  enable(secret: string, prompt: BiometricPrompt): Promise<boolean>;
+  /** Pide la huella y devuelve el secreto guardado; null si se cancela, falla o ya no hay nada guardado. */
+  unlock(prompt: BiometricPrompt): Promise<string | null>;
+  disable(): Promise<void>;
+};
+export type BiometricPrompt = { title: string; cancel: string };
 
 export type AuthResult =
   | { ok: true; warning?: 'vault-unreadable' | 'legacy-unverified' }
-  | { ok: false; reason: 'invalid' | 'cooldown' | 'auth-missing' | 'vault-unreadable' | 'error'; remainingMs?: number; dataDir?: string };
+  | { ok: false; reason: 'invalid' | 'cooldown' | 'auth-missing' | 'vault-unreadable' | 'newer-version' | 'cancelled' | 'biometric-stale' | 'error'; remainingMs?: number; dataDir?: string };
 
-type AuthRecord = { salt: string; iterations: number; check: string };
+// oldKeys: claves anteriores de esta bóveda, cada una cifrada con la actual (mismo formato que el escritorio).
+type AuthRecord = { salt: string; iterations: number; check: string; kdf?: typeof KDF_ARGON2ID; argon2?: Argon2Params; oldKeys?: string[] };
+const MAX_OLD_KEYS = 6;
 
 function validPassword(password: unknown, minLength = 1): password is string {
   return typeof password === 'string' && password.length >= minLength && password.length <= 1024;
@@ -90,11 +112,11 @@ function asId(value: unknown): string {
   return value;
 }
 
+// Vista previa de una importación: solo los campos públicos conocidos (lista blanca). Antes se devolvía
+// cualquier clave desconocida del archivo, y uno hostil podía llenar la interfaz de datos arbitrarios.
 function previewEntry(e: ImportEntry): Record<string, unknown> {
-  const { secret, password, pwd, hash, normalized, customFields, ...rest } = e as any;
-  void secret; void password; void pwd; void hash; void normalized;
-  if (Array.isArray(customFields)) rest.customFields = publicFields(customFields.filter((f: any) => f && typeof f === 'object'));
-  return rest;
+  const src: any = e && typeof e === 'object' ? e : {};
+  return toPublic({ ...src, customFields: Array.isArray(src.customFields) ? src.customFields.filter((f: any) => f && typeof f === 'object') : undefined }, true);
 }
 
 function computeStatus(issues: VaultIntegrityIssue[]): VaultIntegrityStatus {
@@ -125,7 +147,7 @@ export class KeypingService {
     this.attempts = new AttemptGuard({
       read: () => store.read(ATTEMPTS_FILE),
       write: data => store.write(ATTEMPTS_FILE, data)
-    }, now);
+    }, now, () => native.monotonicClock?.() ?? null);
     this.ready = this.attempts.load();
     this.ops = new VaultOps({
       load: () => this.loadVault(),
@@ -142,6 +164,19 @@ export class KeypingService {
   }
 
   // ---------------- Infraestructura ----------------
+
+  // Las operaciones con la contraseña maestra van de una en una: dos a la vez podían saltarse la espera por
+  // intentos fallidos o dejar en memoria una clave que ya no es la del disco (una migrando y otra desbloqueando).
+  private authQueue: Promise<unknown> = Promise.resolve();
+  // La generación de bloqueo se toma al pedir la operación, no al empezarla: un bloqueo mientras espera
+  // en la cola también la anula.
+  private serialAuth<T>(fn: (generation: number) => Promise<T>): Promise<T> {
+    const generation = this.lockGeneration;
+    const step = (): Promise<T> => fn(generation);
+    const run = this.authQueue.then(step, step);
+    this.authQueue = run.catch(() => undefined);
+    return run;
+  }
 
   private withLock<T>(fn: () => Promise<T>): Promise<T> {
     const run = this.queue.then(fn, fn);
@@ -179,24 +214,88 @@ export class KeypingService {
       const parsed = JSON.parse((await this.store.read(AUTH_FILE)) ?? '');
       if (typeof parsed?.salt !== 'string' || typeof parsed?.check !== 'string' || typeof parsed?.iterations !== 'number') return null;
       const it = Math.max(MIN_AUTH_ITER, Math.min(MAX_AUTH_ITER, Math.round(parsed.iterations)));
-      return { salt: parsed.salt, check: parsed.check, iterations: it };
+      const base: AuthRecord = { salt: parsed.salt, check: parsed.check, iterations: it };
+      if (Array.isArray(parsed.oldKeys)) {
+        const oldKeys = parsed.oldKeys.filter((k: unknown): k is string => typeof k === 'string' && /^[0-9a-f]{120,400}$/.test(k));
+        if (oldKeys.length) base.oldKeys = oldKeys.slice(0, MAX_OLD_KEYS);
+      }
+      if (parsed.kdf === undefined) return base;
+      // Un KDF desconocido o con parámetros fuera de rango no se interpreta como PBKDF2: el archivo no es válido.
+      const argon2 = parsed.kdf === KDF_ARGON2ID ? parseArgon2Params(parsed.argon2) : null;
+      return argon2 ? { ...base, kdf: KDF_ARGON2ID, argon2 } : null;
     } catch {
       return null;
     }
   }
 
-  private async deriveNewAuth(password: string): Promise<{ auth: AuthRecord; key: Uint8Array }> {
+  /**
+   * El archivo de acceso existe y está bien formado, pero usa una derivación que esta versión no conoce: lo
+   * escribió un KeyPing más nuevo. No es una contraseña incorrecta, y no debe contar como intento fallido.
+   */
+  private async authFromNewerVersion(): Promise<boolean> {
+    try {
+      return isNewerAuthFile(JSON.parse((await this.store.read(AUTH_FILE)) ?? ''));
+    } catch {
+      return false;
+    }
+  }
+
+  /** Claves anteriores de la bóveda, descifradas con la clave de la sesión. Vacío si está bloqueada. */
+  private async previousKeys(): Promise<Uint8Array[]> {
+    const session = this.sessionKey;
+    if (!session) return [];
+    const out: Uint8Array[] = [];
+    for (const wrapped of (await this.loadAuth())?.oldKeys ?? []) {
+      try {
+        const key = fromHex(await this.decryptBytes(fromHex(wrapped), session));
+        if (key.length === KEY_LEN) out.push(key);
+      } catch {
+        /* envuelta con otra clave: no sirve */
+      }
+    }
+    return out;
+  }
+
+  /** Descifra con la clave de la sesión y, si no es de esa clave, con las anteriores de esta misma bóveda. */
+  private async decryptWithSessionOrPrevious(bytes: Uint8Array): Promise<string> {
+    try {
+      return await this.decryptBytes(bytes, this.sessionKey!);
+    } catch (err) {
+      for (const key of await this.previousKeys()) {
+        try {
+          return await this.decryptBytes(bytes, key);
+        } catch {
+          /* siguiente */
+        } finally {
+          wipe(key);
+        }
+      }
+      throw err;
+    }
+  }
+
+  private async deriveNewAuth(password: string, previousKeys: Uint8Array[] = []): Promise<{ auth: AuthRecord; key: Uint8Array }> {
     const salt = this.crypto.randomBytes(32);
-    const key = await this.crypto.pbkdf2(password, salt, AUTH_PBKDF2_ITER, KEY_LEN, 'sha512');
+    const argon2 = newVaultArgon2();
+    const key = await argon2idKeyAsync(password, salt, argon2, KEY_LEN);
     const iv = this.crypto.randomBytes(IV_LEN);
     const { ciphertext, tag } = await this.crypto.aesGcmEncrypt(key, iv, utf8Encode(VERIFY_TEXT));
-    return { auth: { salt: toHex(salt), iterations: AUTH_PBKDF2_ITER, check: toHex(concatBytes(iv, tag, ciphertext)) }, key };
+    const check = toHex(concatBytes(iv, tag, ciphertext));
+    const auth: AuthRecord = { salt: toHex(salt), iterations: AUTH_PBKDF2_ITER, check, kdf: KDF_ARGON2ID, argon2 };
+    // Las claves anteriores viajan en el mismo archivo (una sola escritura), cifradas con la nueva: las
+    // exportaciones nativas hechas con ellas se siguen pudiendo abrir.
+    const wrapped: string[] = [];
+    for (const k of previousKeys.slice(0, MAX_OLD_KEYS)) wrapped.push(toHex(fromBase64(await this.encrypt(toHex(k), key))));
+    if (wrapped.length) auth.oldKeys = wrapped;
+    return { auth, key };
   }
 
   private async verifyAndDerive(password: string): Promise<Uint8Array | null> {
     const auth = await this.loadAuth();
     if (!auth) return null;
-    const key = await this.crypto.pbkdf2(password, fromHex(auth.salt), auth.iterations, KEY_LEN, 'sha512');
+    const key = auth.kdf === KDF_ARGON2ID && auth.argon2
+      ? await argon2idKeyAsync(password, fromHex(auth.salt), auth.argon2, KEY_LEN)
+      : await this.crypto.pbkdf2(password, fromHex(auth.salt), auth.iterations, KEY_LEN, 'sha512');
     try {
       const check = fromHex(auth.check);
       if (check.length < IV_LEN + TAG_LEN + 1) throw new Error('short');
@@ -277,6 +376,34 @@ export class KeypingService {
     await this.store.remove(PENDING_VAULT_FILE);
   }
 
+  /**
+   * Deriva una clave nueva para `password` (sal nueva, Argon2id) y recifra la bóveda en dos fases: bóveda
+   * pendiente con la clave nueva -> kp-auth.json -> promoción. Si falla antes de guardar kp-auth.json no cambia
+   * nada; si falla después, el siguiente desbloqueo completa el cambio (recoverPending). Lo usan el cambio de
+   * contraseña maestra y el paso de PBKDF2 a Argon2id.
+   */
+  private rekey(password: string, generation: number): Promise<void> {
+    return this.withLock(async () => {
+      const exists = (await this.store.read(VAULT_FILE)) !== null;
+      const vault = exists ? await this.loadVault() : null; // ilegible -> aborta sin tocar nada
+      const previous = this.sessionKey ? [Uint8Array.from(this.sessionKey), ...(await this.previousKeys())] : [];
+      const { auth, key } = await this.deriveNewAuth(password, previous);
+      for (const k of previous) wipe(k);
+      if (vault) await this.store.write(PENDING_VAULT_FILE, await this.encrypt(JSON.stringify(vault), key));
+      await this.store.write(AUTH_FILE, JSON.stringify(auth));
+      // Si se bloqueó durante el cambio, el cambio se completa pero la sesión sigue cerrada.
+      if (generation === this.lockGeneration) this.setSessionKey(key);
+      wipe(key);
+      if (vault) {
+        await this.store.write(VAULT_FILE, (await this.store.read(PENDING_VAULT_FILE))!);
+        await this.store.remove(PENDING_VAULT_FILE);
+      }
+      // La clave ha cambiado: la que guardaba el desbloqueo con huella ya no abre nada. Se apaga y se vuelve
+      // a activar desde Ajustes (activarlo exige la huella, no se puede hacer aquí por detrás).
+      await this.native.biometric?.disable().catch(() => undefined);
+    });
+  }
+
   private failAttempt(): AuthResult {
     this.attempts.recordFailure();
     const remainingMs = this.attempts.remainingMs();
@@ -314,7 +441,7 @@ export class KeypingService {
   hasVault = async (): Promise<boolean> =>
     (await this.store.read(AUTH_FILE)) !== null || (await this.store.read(VAULT_FILE)) !== null;
 
-  authSetup = async (password: unknown): Promise<AuthResult> => {
+  authSetup = (password: unknown): Promise<AuthResult> => this.serialAuth(async (): Promise<AuthResult> => {
     await this.ready;
     if (!validPassword(password, 8)) throw new Error('Invalid password length');
     if (this.isUnlocked() || (await this.store.read(AUTH_FILE)) !== null) throw new Error('Unauthorized');
@@ -324,10 +451,9 @@ export class KeypingService {
     this.setSessionKey(key);
     wipe(key);
     return this.finishUnlock();
-  };
+  });
 
-  authUnlock = async (password: unknown): Promise<AuthResult> => {
-    const generation = this.lockGeneration;
+  authUnlock = (password: unknown): Promise<AuthResult> => this.serialAuth(async (generation): Promise<AuthResult> => {
     await this.ready;
     if (!validPassword(password)) return { ok: false, reason: 'invalid' };
     if (this.attempts.isCoolingDown()) return { ok: false, reason: 'cooldown', remainingMs: this.attempts.remainingMs() };
@@ -335,6 +461,7 @@ export class KeypingService {
       if ((await this.store.read(AUTH_FILE)) === null) {
         return (await this.store.read(VAULT_FILE)) !== null ? { ok: false, reason: 'auth-missing' } : { ok: false, reason: 'invalid' };
       }
+      if (await this.authFromNewerVersion()) return { ok: false, reason: 'newer-version' };
       const key = await this.verifyAndDerive(password);
       if (!key) return this.failAttempt();
       await this.withLock(() => this.recoverPending(key)).catch(() => undefined);
@@ -345,14 +472,84 @@ export class KeypingService {
       }
       this.setSessionKey(key);
       wipe(key);
+      // Bóveda con la derivación anterior (PBKDF2): pasa a Argon2id con la misma contraseña. Si falla, la
+      // sesión sigue abierta con la clave de siempre y se reintenta en el próximo desbloqueo.
+      if ((await this.loadAuth())?.kdf !== KDF_ARGON2ID) await this.rekey(password, generation).catch(() => undefined);
+      // Se bloqueó durante la migración: en disco queda completa, pero la sesión no se abre.
+      if (generation !== this.lockGeneration) return { ok: false, reason: 'error' };
     } catch {
       return { ok: false, reason: 'error' };
     }
     return this.finishUnlock();
+  });
+
+  // ---------------- Desbloqueo con huella ----------------
+
+  biometricStatus = async (): Promise<{ available: boolean; enabled: boolean }> => {
+    try {
+      const s = await this.native.biometric?.status();
+      return { available: s?.available === true, enabled: s?.available === true && s?.enabled === true };
+    } catch {
+      return { available: false, enabled: false };
+    }
   };
 
-  authChange = async (current: unknown, next: unknown): Promise<AuthResult> => {
-    const generation = this.lockGeneration;
+  /** Solo con la bóveda abierta: guarda la clave de la sesión bajo la huella. */
+  biometricEnable = (prompt: BiometricPrompt): Promise<boolean> => this.serialAuth(async (generation): Promise<boolean> => {
+    const bio = this.native.biometric;
+    if (!bio || !this.sessionKey || generation !== this.lockGeneration) return false;
+    const secret = toBase64(this.sessionKey);
+    try {
+      return (await bio.enable(secret, prompt)) === true;
+    } catch {
+      return false;
+    }
+  });
+
+  biometricDisable = async (): Promise<void> => {
+    await this.native.biometric?.disable().catch(() => undefined);
+  };
+
+  /**
+   * Abre la sesión con la clave que el sistema entrega tras la huella. La clave se comprueba contra
+   * kp-auth.json igual que la derivada de la contraseña; si ya no vale (cambió la contraseña), se apaga.
+   * Los fallos de huella los limita el propio sistema (bloqueo tras varios intentos).
+   */
+  authUnlockBiometric = (prompt: BiometricPrompt): Promise<AuthResult> => this.serialAuth(async (generation): Promise<AuthResult> => {
+    await this.ready;
+    const bio = this.native.biometric;
+    if (!bio) return { ok: false, reason: 'error' };
+    if (this.attempts.isCoolingDown()) return { ok: false, reason: 'cooldown', remainingMs: this.attempts.remainingMs() };
+    let key: Uint8Array | null = null;
+    try {
+      const auth = await this.loadAuth();
+      if (!auth) return { ok: false, reason: (await this.authFromNewerVersion()) ? 'newer-version' : 'error' };
+      const secret = await bio.unlock(prompt);
+      if (typeof secret !== 'string' || !secret) return { ok: false, reason: 'cancelled' };
+      key = fromBase64(secret);
+      let valid = false;
+      try {
+        valid = key.length === KEY_LEN && (await this.decryptBytes(fromHex(auth.check), key)) === VERIFY_TEXT;
+      } catch {
+        valid = false;
+      }
+      if (!valid) {
+        await bio.disable().catch(() => undefined);
+        return { ok: false, reason: 'biometric-stale' };
+      }
+      const k = key;
+      await this.withLock(() => this.recoverPending(k)).catch(() => undefined);
+      if (generation !== this.lockGeneration) return { ok: false, reason: 'error' };
+      this.setSessionKey(key);
+    } catch {
+      return { ok: false, reason: 'error' };
+    } finally {
+      wipe(key);
+    }
+    return this.finishUnlock();
+  });
+
+  authChange = (current: unknown, next: unknown): Promise<AuthResult> => this.serialAuth(async (generation): Promise<AuthResult> => {
     await this.ready;
     if (!validPassword(current) || !validPassword(next, 8)) return { ok: false, reason: 'invalid' };
     if (this.attempts.isCoolingDown()) return { ok: false, reason: 'cooldown', remainingMs: this.attempts.remainingMs() };
@@ -361,28 +558,14 @@ export class KeypingService {
     wipe(currentKey);
     await this.attempts.reset();
     try {
-      await this.withLock(async () => {
-        const exists = (await this.store.read(VAULT_FILE)) !== null;
-        const vault = exists ? await this.loadVault() : null; // ilegible -> aborta sin tocar nada
-        const { auth, key } = await this.deriveNewAuth(next);
-        // Dos fases: bóveda pendiente con la clave nueva -> kp-auth.json -> promoción.
-        if (vault) await this.store.write(PENDING_VAULT_FILE, await this.encrypt(JSON.stringify(vault), key));
-        await this.store.write(AUTH_FILE, JSON.stringify(auth));
-        // Si se bloqueó durante el cambio, el cambio se completa pero la sesión sigue cerrada.
-        if (generation === this.lockGeneration) this.setSessionKey(key);
-        wipe(key);
-        if (vault) {
-          await this.store.write(VAULT_FILE, (await this.store.read(PENDING_VAULT_FILE))!);
-          await this.store.remove(PENDING_VAULT_FILE);
-        }
-      });
+      await this.rekey(next, generation);
     } catch (err) {
       return { ok: false, reason: err instanceof VaultUnreadableError ? 'vault-unreadable' : 'error' };
     }
     return { ok: true };
-  };
+  });
 
-  authVerify = async (password: unknown): Promise<boolean> => {
+  authVerify = (password: unknown): Promise<boolean> => this.serialAuth(async (): Promise<boolean> => {
     if (!this.isUnlocked() || !validPassword(password) || this.attempts.isCoolingDown()) return false;
     const key = await this.verifyAndDerive(password);
     if (!key) {
@@ -391,7 +574,7 @@ export class KeypingService {
     }
     wipe(key);
     return true;
-  };
+  });
 
   sessionLock = async (): Promise<void> => this.lockNow(false);
 
@@ -599,15 +782,15 @@ export class KeypingService {
       const history = includeHistory !== false;
       const json = await this.ops.exportJson(history);
       const at = new Date(this.now());
-      // Formato 1.x si la bóveda no usa nada de 2.0 (así sigue abriéndose en KeyPing 1.3); v3 si lo usa.
+      // El nativo conserva el formato 1.x si la bóveda no usa nada de 2.0; el portable es siempre v4 (Argon2id).
       const parsed = JSON.parse(json);
       if (mode === 'native') {
         const enc = await this.encrypt(json, this.sessionKey!);
         return { base64: enc, filename: exportFilename(at, EXPORT_EXTENSION_NATIVE), format: nativeFormatFor(parsed), enc: 'native' };
       }
-      if (!validPassword(password)) throw new Error('Password required for export');
-      const { salt, iterations, data } = await encryptMasterExport(json, password, this.crypto);
-      const payload: MasterExportPayload = { format: portableFormatFor(parsed), enc: 'master', iterations, salt, data };
+      // La misma longitud mínima que la contraseña maestra: un archivo exportado se puede atacar sin límite de intentos.
+      if (!validPassword(password, 8)) throw new Error('Password required for export');
+      const payload: MasterExportPayload = await encryptMasterExport(json, password, this.crypto);
       return { payload, filename: exportFilename(at), format: payload.format, enc: payload.enc };
     });
 
@@ -636,9 +819,9 @@ export class KeypingService {
       } else if (kind.kind === 'native') {
         let json: string;
         try {
-          json = await this.decryptBytes(fromBase64(kind.vault), this.sessionKey!);
+          json = await this.decryptWithSessionOrPrevious(fromBase64(kind.vault));
         } catch {
-          // Exportación nativa: solo se puede abrir con la misma clave de sesión que la creó.
+          // Exportación nativa: solo se abre con la clave de esta bóveda (la actual o una anterior suya).
           throw new Error('import-native-key-mismatch');
         }
         const b = bundleFromJson(json);

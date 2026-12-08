@@ -151,6 +151,13 @@
           {{ attemptMessage }}
         </div>
       </div>
+      <div class="block" *ngIf="capture">
+        <label class="checkbox">
+          <input type="checkbox" id="capture-allow" [checked]="capture.allowed" (change)="onToggleCapture($any($event.target).checked)" />
+          <span>{{ 'settings.capture.toggle' | t }}</span>
+        </label>
+        <p class="muted tiny">{{ (capture.enforced ? 'settings.capture.note' : 'settings.capture.noteUnsupported') | t }}</p>
+      </div>
     </section>
 
     <section class="card settings-card preferences-card">

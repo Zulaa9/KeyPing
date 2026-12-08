@@ -24,7 +24,14 @@ async function serve({ params, request }, head) {
   if (!upstream) return new Response('Not found', { status: 404 });
   let res;
   try {
-    res = await fetch(upstream, { method: head ? 'HEAD' : 'GET', redirect: 'follow', cf: { cacheEverything: true, cacheTtl: 86400 } });
+    // Los instaladores no cambian una vez publicados; las sumas sí pueden (se añaden líneas al subir cada
+    // plataforma), así que SHA256SUMS.txt no se guarda en caché: nunca se sirve una suma anterior.
+    const sums = name === 'SHA256SUMS.txt';
+    res = await fetch(upstream, {
+      method: head ? 'HEAD' : 'GET',
+      redirect: 'follow',
+      cf: sums ? { cacheTtl: 0 } : { cacheEverything: true, cacheTtl: 86400 },
+    });
   } catch {
     res = null;
   }
@@ -34,8 +41,14 @@ async function serve({ params, request }, head) {
   const headers = new Headers({
     'Content-Type': TYPES[name.split('.').pop()] || 'application/octet-stream',
     'Content-Disposition': `attachment; filename="${name}"`,
-    'Cache-Control': 'public, max-age=3600',
+    'Cache-Control': name === 'SHA256SUMS.txt' ? 'no-store' : 'public, max-age=3600',
     'X-Content-Type-Options': 'nosniff',
+    // _headers no se aplica a las respuestas de Functions: se repiten aquí las cabeceras de seguridad.
+    'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; sandbox",
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+    'Cross-Origin-Resource-Policy': 'same-origin',
   });
   const len = res.headers.get('Content-Length');
   if (len) headers.set('Content-Length', len);

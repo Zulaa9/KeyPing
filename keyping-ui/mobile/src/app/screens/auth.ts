@@ -43,7 +43,7 @@ import { webCrypto } from '../../../../core/web-crypto';
       <label class="field">
         <span>{{ i18n.t('setup.password') }}</span>
         <div class="input-row">
-          <input id="setup-pwd" [type]="show() ? 'text' : 'password'" name="pwd" [(ngModel)]="pwd" autocomplete="new-password"
+          <input id="setup-pwd" [type]="show() ? 'text' : 'password'" name="pwd" [(ngModel)]="pwd" autocomplete="off"
             autocapitalize="off" spellcheck="false" [disabled]="busy()" enterkeyhint="next">
           <button type="button" class="icon-btn" (click)="show.set(!show())" [attr.aria-label]="i18n.t(show() ? 'common.hide' : 'common.show')">
             <kp-icon [name]="show() ? 'eyeOff' : 'eye'"/></button>
@@ -51,7 +51,7 @@ import { webCrypto } from '../../../../core/web-crypto';
       </label>
       <label class="field">
         <span>{{ i18n.t('setup.confirm') }}</span>
-        <input id="setup-confirm" [type]="show() ? 'text' : 'password'" name="confirm" [(ngModel)]="confirm" autocomplete="new-password"
+        <input id="setup-confirm" [type]="show() ? 'text' : 'password'" name="confirm" [(ngModel)]="confirm" autocomplete="off"
           autocapitalize="off" spellcheck="false" [disabled]="busy()" enterkeyhint="done">
       </label>
       <p class="hint">{{ i18n.t('setup.min') }}</p>
@@ -164,7 +164,7 @@ export class SetupScreen {
       <label class="field">
         <span>{{ i18n.t('unlock.password') }}</span>
         <div class="input-row">
-          <input id="unlock-pwd" [type]="show() ? 'text' : 'password'" name="pwd" [(ngModel)]="pwd" autocomplete="current-password"
+          <input id="unlock-pwd" [type]="show() ? 'text' : 'password'" name="pwd" [(ngModel)]="pwd" autocomplete="off"
             autocapitalize="off" spellcheck="false" [disabled]="busy() || cooldown() > 0" enterkeyhint="go" autofocus>
           <button type="button" class="icon-btn" (click)="show.set(!show())" [attr.aria-label]="i18n.t(show() ? 'common.hide' : 'common.show')">
             <kp-icon [name]="show() ? 'eyeOff' : 'eye'"/></button>
@@ -177,6 +177,10 @@ export class SetupScreen {
       }
       <button class="btn primary big" type="submit" [disabled]="busy() || !pwd || cooldown() > 0">
         {{ busy() ? i18n.t('unlock.checking') : i18n.t('unlock.submit') }}</button>
+      @if (bio()) {
+        <button class="btn big" type="button" id="unlock-bio" (click)="unlockBio()" [disabled]="busy() || cooldown() > 0">
+          <kp-icon name="key"/>{{ i18n.t('unlock.biometric') }}</button>
+      }
     </form>
   </main>`
 })
@@ -188,11 +192,37 @@ export class UnlockScreen implements OnInit, OnDestroy {
   readonly busy = signal(false);
   readonly error = signal('');
   readonly cooldown = signal(0);
+  /** El desbloqueo con huella está activado en este teléfono. */
+  readonly bio = signal(false);
   private tick?: ReturnType<typeof setInterval>;
 
   async ngOnInit(): Promise<void> {
     const snap = await this.store.svc.getMainCooldown();
     if (snap.remainingMs > 0) this.startCooldown(snap.remainingMs);
+    this.bio.set((await this.store.svc.biometricStatus()).enabled);
+    // Se ofrece la huella nada más abrir, una sola vez; si se cancela queda el botón y la contraseña.
+    if (this.bio() && snap.remainingMs <= 0 && document.visibilityState === 'visible') void this.unlockBio();
+  }
+
+  async unlockBio(): Promise<void> {
+    if (this.busy()) return;
+    this.busy.set(true);
+    this.error.set('');
+    try {
+      const r = await this.store.svc.authUnlockBiometric({ title: this.i18n.t('unlock.bioTitle'), cancel: this.i18n.t('unlock.bioCancel') });
+      if (r.ok) {
+        this.pwd = '';
+        await this.store.afterUnlock();
+        return;
+      }
+      if (r.reason === 'cooldown') this.startCooldown(r.remainingMs ?? 0);
+      else if (r.reason === 'biometric-stale') this.error.set(this.i18n.t('unlock.bioStale'));
+      else if (r.reason === 'newer-version') this.error.set(this.i18n.t('unlock.newerVersion'));
+      else if (r.reason !== 'cancelled') this.error.set(this.i18n.t('common.error'));
+      this.bio.set((await this.store.svc.biometricStatus()).enabled);
+    } finally {
+      this.busy.set(false);
+    }
   }
 
   ngOnDestroy(): void {
@@ -213,6 +243,7 @@ export class UnlockScreen implements OnInit, OnDestroy {
       }
       if (r.reason === 'cooldown') this.startCooldown(r.remainingMs ?? 0);
       else if (r.reason === 'vault-unreadable') this.error.set(this.i18n.t('unlock.unreadable'));
+      else if (r.reason === 'newer-version') this.error.set(this.i18n.t('unlock.newerVersion'));
       else if (r.reason === 'invalid') {
         this.error.set(this.i18n.t('unlock.invalid'));
         const snap = await this.store.svc.getMainCooldown();

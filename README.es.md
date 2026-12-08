@@ -74,9 +74,9 @@ La boveda se cifra en disco con AES-256-GCM.
 
 No requiere sincronizacion cloud obligatoria, ni almacenamiento externo de secretos, ni cuenta.
 
-### Derivacion PBKDF2
+### Derivacion de la clave (Argon2id)
 
-La derivacion usa PBKDF2-HMAC-SHA512 con `600000` iteraciones y sal aleatoria (`kp-auth.json`). Las bovedas de versiones anteriores que usaban el archivo de clave heredado (`120000` iteraciones) se siguen abriendo y pasan a este esquema tras el primer desbloqueo correcto.
+Desde la 2.1 la clave de la bóveda se deriva con Argon2id (64 MiB de memoria, 2 pasadas, sal aleatoria de 32 bytes; los parámetros van en `kp-auth.json`), que encarece muchísimo probar contraseñas con tarjetas gráficas o hardware dedicado frente a PBKDF2. Las bóvedas de versiones anteriores (PBKDF2-HMAC-SHA512 con `600000` iteraciones, o el archivo de clave heredado con `120000`) se siguen abriendo y pasan a Argon2id tras el primer desbloqueo correcto, en dos fases para que una migración interrumpida se complete en el siguiente. Una bóveda migrada ya no se abre con KeyPing 2.0 o anterior. En equipos rápidos KeyPing sube la memoria de las bóvedas nuevas (en pasos de 32 MiB, hasta 256 MiB) mientras el desbloqueo siga tardando alrededor de un segundo. Los archivos exportados (`.kpenc`) también usan Argon2id desde la 2.1 (formato `keyping-export-v4`, 64 MiB fijos para que los abra el móvil); la 2.0 y anteriores los rechazan por el nombre del formato, y la 2.1 sigue importando los v2 y v3. En Android, el desbloqueo con huella es opcional y viene apagado: la clave de la bóveda se guarda cifrada con una clave del Android Keystore que solo funciona justo después de una comprobación biométrica fuerte y que queda invalidada si se registra una huella nueva.
 
 ### Auto-limpieza del portapapeles
 

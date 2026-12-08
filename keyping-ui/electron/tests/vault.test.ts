@@ -17,8 +17,12 @@ import {
   decryptWithKey,
   deriveLegacyMasterKey,
   hasAuthFile,
+  authNeedsKdfUpgrade,
+  previousVaultKeys,
+  decryptVaultOrPrevious,
 } from '../vault/crypto';
 import {
+  reencryptBackups,
   loadVault,
   saveVault,
   vaultPath,
@@ -340,4 +344,81 @@ test('saving a vault never needs to read the previous one (no secrets in errors)
   } catch (err: any) {
     assert.ok(!String(err.message).includes('Secret'));
   }
+});
+
+test('auth: las bóvedas nuevas usan Argon2id y las de PBKDF2 se siguen abriendo y piden migrarse', async () => {
+  const { auth, key } = deriveNewAuth('maestra argon');
+  assert.equal(auth.kdf, 'argon2id');
+  assert.deepEqual(auth.argon2, { m: 65536, t: 2, p: 1 });
+  await commitAuth(auth);
+  assert.equal(await authNeedsKdfUpgrade(), false);
+  const again = await verifyPasswordAndDeriveKey('maestra argon');
+  assert.ok(again && again.equals(key));
+  assert.equal(await verifyPasswordAndDeriveKey('otra'), null);
+
+  // Archivo de KeyPing 2.0: sin campo kdf.
+  const salt = randomBytes(32);
+  const old = pbkdf2Sync('maestra vieja', salt, 600_000, 32, 'sha512');
+  const nonce = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', old, nonce);
+  const ct = Buffer.concat([c.update('keyping-master-check', 'utf8'), c.final()]);
+  const check = Buffer.concat([nonce, c.getAuthTag(), ct]).toString('hex');
+  const file = path.join(dir, 'kp-auth.json');
+  await fs.writeFile(file, JSON.stringify({ salt: salt.toString('hex'), iterations: 600_000, check }));
+  const derived = await verifyPasswordAndDeriveKey('maestra vieja');
+  assert.ok(derived && derived.equals(old));
+  assert.equal(await authNeedsKdfUpgrade(), true);
+
+  // Un KDF desconocido o con parámetros fuera de rango invalida el archivo: no se baja a PBKDF2.
+  for (const bad of [{ kdf: 'scrypt' }, { kdf: 'argon2id' }, { kdf: 'argon2id', argon2: { m: 8, t: 1, p: 1 } }, { kdf: 'argon2id', argon2: { m: 9_999_999, t: 2, p: 1 } }]) {
+    await fs.writeFile(file, JSON.stringify({ salt: salt.toString('hex'), iterations: 600_000, check, ...bad }));
+    assert.equal(await verifyPasswordAndDeriveKey('maestra vieja'), null, JSON.stringify(bad));
+  }
+});
+
+test('auth: la clave anterior queda envuelta con la nueva y abre lo que se cifró con ella', async () => {
+  const first = deriveNewAuth('maestra uno');
+  await commitAuth(first.auth);
+  setSessionKey(first.key);
+  const oldExport = encryptWithKey('{"entries":[]}', first.key);
+  await fs.writeFile(path.join(dir, 'keyping-vault.kp.bak-1'), encryptWithKey('copia antigua', first.key));
+  assert.deepEqual(await previousVaultKeys(), []);
+
+  const second = deriveNewAuth('maestra dos', [first.key]);
+  assert.equal(second.auth.oldKeys?.length, 1);
+  await commitAuth(second.auth);
+  setSessionKey(second.key);
+  const prev = await previousVaultKeys();
+  assert.equal(prev.length, 1);
+  assert.ok(prev[0].equals(first.key));
+  assert.equal(await decryptVaultOrPrevious(oldExport), '{"entries":[]}');
+  await assert.rejects(() => decryptVaultOrPrevious(encryptWithKey('x', randomBytes(32))));
+
+  // La copia de seguridad se recifra con la clave actual aunque el cambio de clave se hubiera interrumpido antes.
+  assert.equal(await reencryptBackups(prev), 1);
+  assert.equal(decryptWithKey(await fs.readFile(path.join(dir, 'keyping-vault.kp.bak-1')), second.key), 'copia antigua');
+  assert.equal(await reencryptBackups(prev), 0, 'una copia que ya es de la clave actual no se toca');
+
+  // Un kp-auth.json con oldKeys manipuladas no rompe nada: simplemente no hay claves anteriores.
+  await fs.writeFile(path.join(dir, 'kp-auth.json'), JSON.stringify({ ...second.auth, oldKeys: ['zz', 5, 'ab'.repeat(80)] }));
+  assert.deepEqual(await previousVaultKeys(), []);
+  clearSessionKey();
+});
+
+test('conexión con Claude: un keyping-settings.json antiguo no vuelve a encenderla', async () => {
+  const v = await import('../vault/index');
+  await freshSession();
+  await v.addPasswordToVault('Secreto-Uno-1', { label: 'Uno' });
+  assert.equal(await v.setMcpEnabled(true), true);
+  const settingsFile = path.join(dir, 'keyping-settings.json');
+  const whenOn = await fs.readFile(settingsFile);
+  assert.equal(await v.setMcpEnabled(false), false);
+  await fs.writeFile(settingsFile, whenOn);
+  assert.equal(await v.getMcpEnabled(), false, 'el sello de antes ya no vale');
+  // Encenderla de nuevo sí funciona, y sobrevive a una importación que sustituye la bóveda.
+  assert.equal(await v.setMcpEnabled(true), true);
+  await v.overwriteVaultWithEntries([{ secret: 'Otro-Secreto-2', label: 'Dos' } as any]);
+  assert.equal(await v.getMcpEnabled(), true);
+  clearSessionKey();
+  assert.equal(await v.getMcpEnabled(), false, 'bloqueada: apagada');
 });

@@ -153,6 +153,8 @@ contextBridge.exposeInMainWorld('keyping', {
     ipcRenderer.on('keyping:vault:changed', wrapped);
     return () => ipcRenderer.removeListener('keyping:vault:changed', wrapped);
   },
+  captureStatus: () => ipcRenderer.invoke('keyping:capture:get'),
+  setCaptureAllowed: (allow: boolean) => ipcRenderer.invoke('keyping:capture:set', allow),
   mcpStatus: (lang?: string) => ipcRenderer.invoke('keyping:mcp:status', lang),
   mcpSet: (enabled: boolean, lang?: string) => ipcRenderer.invoke('keyping:mcp:set', enabled, lang),
   authVerify: (password: string) => ipcRenderer.invoke('keyping:auth:verify', password),
