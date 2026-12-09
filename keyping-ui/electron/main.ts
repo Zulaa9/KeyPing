@@ -60,6 +60,7 @@ import {
   getEnvImportPlan,
   importEnvText,
   updateCredentialMeta,
+  addEntriesToVault,
   getMcpEnabled,
   setMcpEnabled,
   getAllowScreenCapture,
@@ -1287,6 +1288,7 @@ const MCP_TEXT = {
     rename: (s: string) => `Renombrar a «${s}»`,
     merge: (s: string, n: number) => `Juntar ${n} elementos en la ficha «${s}» (antes se hace una copia de la bóveda)`,
     credential: (s: string) => `Cambiar los datos de una credencial (no su valor): ${s}`,
+    create: (s: string, n: number) => `Crear ${n} ficha(s) vacías con ${s} credencial(es) sin valor (los valores los pones tú al editar)`,
     more: (n: number, total: number) => `… y ${n} más que no caben aquí (${total} en total). Si no sabes cuáles son, pulsa «No permitir».`
   },
   en: {
@@ -1301,6 +1303,7 @@ const MCP_TEXT = {
     rename: (s: string) => `Rename to "${s}"`,
     merge: (s: string, n: number) => `Merge ${n} items into the card "${s}" (the vault is backed up first)`,
     credential: (s: string) => `Change a credential's details (not its value): ${s}`,
+    create: (s: string, n: number) => `Create ${n} empty card(s) with ${s} credential(s) and no values (you add the values when editing)`,
     more: (n: number, total: number) => `… and ${n} more that do not fit here (${total} in total). If you do not know which, choose "Don't allow".`
   }
 } as const;
@@ -1368,7 +1371,13 @@ const mcpApi: StructureApi = {
     notifyVaultChanged();
     return { id: res.entry.id, merged: res.merged };
   },
-  updateCredential: async (entryId, fieldId, patch) => { await updateCredentialMeta(entryId, fieldId, patch); notifyVaultChanged(); }
+  updateCredential: async (entryId, fieldId, patch) => { await updateCredentialMeta(entryId, fieldId, patch); notifyVaultChanged(); },
+  // Fichas vacías: el secreto principal es '' y cada credencial llega sin valor desde newCardSpecs.
+  createCards: async cards => {
+    const created = await addEntriesToVault(cards.map(meta => ({ secret: '', meta })));
+    notifyVaultChanged();
+    return created.map(e => e.id);
+  }
 };
 
 // Arranques y paradas en serie: un bloqueo que llega mientras el servidor todavía está arrancando no puede dejar

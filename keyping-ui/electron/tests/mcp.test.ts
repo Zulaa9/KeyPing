@@ -29,7 +29,8 @@ function fakeApi(): StructureApi & { renamed: string[] } {
     setProjects: async () => {},
     rename: async (_id, label) => { renamed.push(label); },
     merge: async () => ({ id: 'x', merged: 0 }),
-    updateCredential: async () => {}
+    updateCredential: async () => {},
+    createCards: async cards => cards.map((_, i) => `new-${i}`)
   };
 }
 
