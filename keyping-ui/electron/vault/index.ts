@@ -104,6 +104,8 @@ export async function runStartupMigrations(): Promise<{ backedUp: boolean }> {
 export const addPasswordToVault = (pwdInput: string, metaInput: EntryMetaInput = {}): Promise<VaultEntry> =>
   ops.add(pwdInput, metaInput);
 export const getVaultEntries = (): Promise<VaultEntry[]> => ops.entries();
+/** Varios elementos en un solo guardado (todos o ninguno). */
+export const addEntriesToVault = (items: { secret: string; meta?: EntryMetaInput }[]): Promise<VaultEntry[]> => ops.addMany(items);
 export const softDeleteEntry = (id: string): Promise<void> => ops.softDelete(id);
 export const replacePasswordForEntry = (id: string, newPwdInput: string): Promise<VaultEntry | null> =>
   ops.replacePassword(id, newPwdInput);

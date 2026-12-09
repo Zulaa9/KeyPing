@@ -8,7 +8,7 @@ Claude puede **ver y ordenar la estructura** de la bóveda, nunca sus valores. E
 | Ve | No ve nunca |
 | --- | --- |
 | Nombre, tipo, carpeta, proyectos, entorno y etiquetas de cada ficha | Contraseñas, claves, tokens ni ningún valor de campo (tampoco los visibles) |
-| Credenciales: nombre, papel, variable `.env`, entorno y caducidad | Usuario y correo (solo si existen) |
+| Credenciales: nombre, papel, variable `.env`, entorno, caducidad y si aún les falta el valor | Usuario y correo (solo si existen) |
 | Dominio del enlace de acceso | Adjuntos, notas ni historial |
 
 ## Qué puede hacer
@@ -22,9 +22,24 @@ Claude puede **ver y ordenar la estructura** de la bóveda, nunca sus valores. E
 | `keyping_rename` | Renombrar una ficha | Sí |
 | `keyping_merge_into_service` | Juntar en una ficha de servicio (con copia previa de la bóveda) | Sí |
 | `keyping_update_credential` | Nombre, papel, variable o entorno de una credencial (no su valor) | Sí |
+| `keyping_create_cards` | Crear hasta 50 fichas de servicio **vacías** de una vez (2.2) | Sí, un solo cuadro para todas |
 
-No hay herramientas para leer valores, crear secretos ni borrar. Los valores se añaden en KeyPing (por ejemplo,
-con «Importar .env», que clasifica las variables en el propio equipo).
+No hay herramientas para leer valores, escribir valores ni borrar. Los valores se añaden en KeyPing (por ejemplo,
+con «Importar .env», que clasifica las variables en el propio equipo, o editando las fichas vacías).
+
+### Fichas vacías (2.2)
+
+Claude prepara la estructura y la persona solo pega los valores. Cada ficha lleva nombre y, si se quiere, carpeta,
+proyectos, entorno, etiquetas, enlace de acceso y caducidad; cada credencial, nombre, papel, variable `.env`, entorno,
+caducidad, enlace a la consola y si es visible (ids que no son secretos). Una API key suelta es una ficha con una sola
+credencial de papel `apiKey`: una ficha de tipo «API key» exige valor y, vacía, no sobreviviría a una exportación.
+
+- No hay ningún parámetro para un valor: cualquier propiedad desconocida (`value`, `password`…) se rechaza.
+- Todo se valida antes de preguntar (variable `.env`, enlaces, fechas `AAAA-MM-DD`, papel, nombres repetidos).
+- Un solo cuadro «Crear N ficha(s) vacías…» con la lista; si se acepta, se guardan todas de una vez (o ninguna).
+- Las que ya existen con el mismo nombre en la misma carpeta se saltan, también si se pide dos veces.
+- Las credenciales vacías no salen en «Copiar .env» hasta que tienen valor; `keyping_get_structure` las marca con
+  `missingValue` para que Claude diga cuáles faltan.
 
 ## Cómo funciona
 

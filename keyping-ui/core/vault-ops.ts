@@ -101,51 +101,65 @@ export class VaultOps {
   }
 
   async add(pwdInput: string, metaInput: EntryMetaInput = {}): Promise<VaultEntry> {
-    const meta = sanitizeMeta(metaInput);
-    const kind = meta.kind ?? 'password';
-    const pwd = validateSecretForKind(pwdInput, kind);
-    const customFields = sanitizeCustomFields(meta.customFields, () => this.deps.uuid());
+    return (await this.addMany([{ secret: pwdInput, meta: metaInput }]))[0];
+  }
+
+  /**
+   * Crea varios elementos con un solo guardado: o se guardan todos o ninguno (todo se valida antes de tocar
+   * la bóveda). Lo usa la conexión con Claude para crear fichas vacías de una vez.
+   */
+  async addMany(items: { secret: string; meta?: EntryMetaInput }[]): Promise<VaultEntry[]> {
+    const prepared = items.map(item => {
+      const meta = sanitizeMeta(item.meta);
+      const kind = meta.kind ?? 'password';
+      const pwd = validateSecretForKind(item.secret, kind);
+      const customFields = sanitizeCustomFields(meta.customFields, () => this.deps.uuid());
+      return { meta, kind, pwd, customFields };
+    });
     return this.deps.lock(async () => {
       const hash = await this.deps.hasher();
       const now = this.now();
-      const entry: VaultEntry = {
-        id: this.deps.uuid(),
-        createdAt: now,
-        updatedAt: now,
-        twoFactorEnabled: !!meta.twoFactorEnabled,
-        length: pwd.length,
-        classMask: classMask(pwd),
-        hash: hash(pwd),
-        secret: pwd,
-        normalized: normalizePattern(pwd),
-        label: meta.label,
-        active: true,
-        loginUrl: meta.loginUrl || undefined,
-        passwordChangeUrl: meta.passwordChangeUrl || undefined,
-        username: meta.username,
-        email: meta.email,
-        folder: meta.folder,
-        iconName: meta.iconName,
-        iconSource: meta.iconSource,
-        detectedService: meta.detectedService
-      };
-      if (kind !== 'password') entry.kind = kind;
-      if (customFields.length) entry.customFields = customFields;
-      if (meta.tags?.length) entry.tags = meta.tags;
-      if (meta.expiresAt) entry.expiresAt = meta.expiresAt;
-      if (meta.pinned) entry.pinned = true;
-      if (meta.templateId) entry.templateId = meta.templateId;
-      if (meta.envName) entry.envName = meta.envName;
-      if (meta.projects?.length) entry.projects = meta.projects;
-      if (meta.environment) entry.environment = meta.environment;
-      if (!entry.folder) delete entry.folder;
+      const created = prepared.map(({ meta, kind, pwd, customFields }) => {
+        const entry: VaultEntry = {
+          id: this.deps.uuid(),
+          createdAt: now,
+          updatedAt: now,
+          twoFactorEnabled: !!meta.twoFactorEnabled,
+          length: pwd.length,
+          classMask: classMask(pwd),
+          hash: hash(pwd),
+          secret: pwd,
+          normalized: normalizePattern(pwd),
+          label: meta.label,
+          active: true,
+          loginUrl: meta.loginUrl || undefined,
+          passwordChangeUrl: meta.passwordChangeUrl || undefined,
+          username: meta.username,
+          email: meta.email,
+          folder: meta.folder,
+          iconName: meta.iconName,
+          iconSource: meta.iconSource,
+          detectedService: meta.detectedService
+        };
+        if (kind !== 'password') entry.kind = kind;
+        if (customFields.length) entry.customFields = customFields;
+        if (meta.tags?.length) entry.tags = meta.tags;
+        if (meta.expiresAt) entry.expiresAt = meta.expiresAt;
+        if (meta.pinned) entry.pinned = true;
+        if (meta.templateId) entry.templateId = meta.templateId;
+        if (meta.envName) entry.envName = meta.envName;
+        if (meta.projects?.length) entry.projects = meta.projects;
+        if (meta.environment) entry.environment = meta.environment;
+        if (!entry.folder) delete entry.folder;
+        return entry;
+      });
 
       const vault = await this.deps.load();
       if (!vault.hashVersion) vault.hashVersion = HASH_VERSION;
       vault.schemaVersion = SCHEMA_VERSION;
-      vault.entries.push(entry);
+      vault.entries.push(...created);
       await this.deps.save(vault);
-      return entry;
+      return created;
     });
   }
 

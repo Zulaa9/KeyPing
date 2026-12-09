@@ -57,7 +57,7 @@ function bridge(config) {
   const init = await b.call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'e2e', version: '0' } });
   step('initialize por el puente real', init.result?.serverInfo?.name === 'keyping');
   const list = await b.call('tools/list', {});
-  step('herramientas', list.result.tools.length === 7, list.result.tools.map(t => t.name).join(','));
+  step('herramientas', list.result.tools.length === 8, list.result.tools.map(t => t.name).join(','));
   const st = await b.call('tools/call', { name: 'keyping_get_structure', arguments: {} });
   const txt = st.result.content[0].text;
   step('estructura sin valores', !/Pass-Meta|EAAG|dev@ejemplo/.test(txt) && /WHATSAPP_TOKEN/.test(txt));
@@ -71,6 +71,37 @@ function bridge(config) {
   step('copia previa al juntar', fs.existsSync(path.join(userData, 'keyping-vault.kp.bak-juntar')));
   const asked = await app.evaluate(() => global.__asked);
   step('cuadro de confirmación en español', asked.length === 2 && /^Juntar 2 elementos en la ficha «Meta»/.test(asked[1]), asked[1]);
+
+  // Fichas vacías: Claude las prepara (sin ningún valor) y la persona pega los valores al editar.
+  const cards = [
+    { label: 'Twilio', folder: 'Nemulo/Servicios', projects: ['Nemulo'], site: 'https://console.twilio.com/',
+      credentials: [{ name: 'Account SID', role: 'id', env: 'TWILIO_ACCOUNT_SID', visible: true },
+        { name: 'Auth token', role: 'token', env: 'TWILIO_AUTH_TOKEN', environment: 'producción', expires: '2027-06-30' }] },
+    { label: 'Anthropic', folder: 'Nemulo/Servicios', projects: ['Nemulo'], credentials: [{ name: 'API key', role: 'apiKey', env: 'ANTHROPIC_API_KEY' }] }
+  ];
+  const created = await b.call('tools/call', { name: 'keyping_create_cards', arguments: { cards } });
+  step('fichas vacías creadas', !created.result.isError, created.result.content[0].text.replace(/\s+/g, ' ').slice(0, 160));
+  const asked2 = await app.evaluate(() => global.__asked);
+  step('un solo cuadro para crear, en español', asked2.length === 3 && /^Crear 2 ficha\(s\) vacías con 3 credencial\(es\) sin valor/.test(asked2[2]), asked2[2]);
+  const st2 = JSON.parse((await b.call('tools/call', { name: 'keyping_get_structure', arguments: { folder: 'Nemulo/Servicios' } })).result.content[0].text);
+  const tw = st2.cards.find(c => c.label === 'Twilio');
+  step('Claude ve qué valores faltan', tw && tw.credentials.every(c => c.missingValue === true));
+  // La ficha vacía se abre y se edita en la app como cualquier otra.
+  await win.locator('a[href*="passwords"], [routerlink="/passwords"]').first().click();
+  await win.getByText('Twilio', { exact: true }).first().click();
+  await win.getByRole('button', { name: 'Editar' }).first().click();
+  await win.waitForTimeout(500);
+  await win.screenshot({ path: path.join(shots, '09-ficha-vacia-editar.png') });
+  const twId = tw.id;
+  await win.evaluate(async id => {
+    const k = window.keyping;
+    const e = (await k.listPasswords()).find(x => x.id === id);
+    const fields = e.customFields.map(f => ({ ...f, value: f.name === 'Account SID' ? 'ACficticio0000' : 'tokenficticio0000' }));
+    await k.updateEntry(id, { customFields: fields });
+  }, twId);
+  const st3 = JSON.parse((await b.call('tools/call', { name: 'keyping_get_structure', arguments: { folder: 'Nemulo/Servicios' } })).result.content[0].text);
+  const tw3 = st3.cards.find(c => c.label === 'Twilio');
+  step('al rellenar, deja de faltar y el valor no sale', tw3.credentials.every(c => !c.missingValue) && !/ficticio0000/.test(JSON.stringify(st3)));
 
   await win.evaluate(() => window.keyping.sessionLock());
   const locked = await b.call('tools/call', { name: 'keyping_get_structure', arguments: {} });

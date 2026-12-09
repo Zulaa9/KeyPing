@@ -32,7 +32,8 @@ function setup(answer = true) {
     setProjects: async (id, projects) => { await ops.updateMeta(id, { projects }); },
     rename: async (id, label) => { await ops.updateMeta(id, { label }); },
     merge: async (ids, opts) => { const r = await ops.mergeEntries(ids, opts); return { id: r.entry.id, merged: r.merged }; },
-    updateCredential: (e, f, p) => ops.updateCredentialMeta(e, f, p).then(() => undefined)
+    updateCredential: (e, f, p) => ops.updateCredentialMeta(e, f, p).then(() => undefined),
+    createCards: async cards => (await ops.addMany(cards.map(meta => ({ secret: '', meta })))).map(e => e.id)
   };
   return { ops, api, asked, get data() { return data; }, lock: () => { unlocked = false; } };
 }
@@ -149,4 +150,99 @@ test('MCP: JSON-RPC (initialize, tools/list, notificaciones, tools/call)', async
   const call = await handleMcpMessage(s.api, { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'keyping_get_structure', arguments: {} } }, '2.1.0') as any;
   assert.equal(call.id, 5);
   assert.equal(call.result.isError, undefined);
+});
+
+// ---- Fichas vacías (keyping_create_cards) ----
+
+const NEW_CARDS = [
+  {
+    label: 'Twilio', folder: 'Nemulo/Servicios', projects: ['Nemulo'], site: 'https://console.twilio.com/',
+    credentials: [
+      { name: 'Account SID', role: 'id', env: 'TWILIO_ACCOUNT_SID', visible: true },
+      { name: 'Auth token', role: 'token', env: 'TWILIO_AUTH_TOKEN', environment: 'Producción', expires: '2027-06-30', link: 'https://console.twilio.com/' }
+    ]
+  },
+  { label: 'Anthropic', folder: 'Nemulo/Servicios', projects: ['Nemulo'], credentials: [{ name: 'API key', role: 'apiKey', env: 'ANTHROPIC_API_KEY' }] },
+  { label: 'Notas sueltas' }
+];
+
+test('MCP crear fichas: un solo cuadro, todas vacías y Claude ve qué valores faltan', async () => {
+  const s = setup();
+  await seed(s.ops);
+  const r = await callTool(s.api, 'keyping_create_cards', { cards: NEW_CARDS });
+  assert.equal(r.isError, undefined, text(r));
+  assert.equal(s.asked.length, 1);
+  assert.equal(s.asked[0].action, 'create');
+  assert.equal(s.asked[0].summary, '3');
+  assert.deepEqual(s.asked[0].items, ['Twilio — Nemulo/Servicios (2)', 'Anthropic — Nemulo/Servicios (1)', 'Notas sueltas (0)']);
+  const out = JSON.parse(text(r));
+  assert.deepEqual(out.created.map((c: any) => c.label), ['Twilio', 'Anthropic', 'Notas sueltas']);
+  assert.deepEqual(out.skipped, []);
+
+  const created = (await s.ops.entries()).filter(e => out.created.some((c: any) => c.id === e.id));
+  assert.equal(created.length, 3);
+  for (const e of created) {
+    assert.equal(e.kind, 'service');
+    assert.equal(e.secret, '');
+    assert.equal(e.length, 0);
+    for (const f of e.customFields || []) assert.equal(f.value, '', 'ninguna credencial lleva valor');
+  }
+  const twilio = created.find(e => e.label === 'Twilio')!;
+  assert.equal(twilio.folder, 'Nemulo/Servicios');
+  assert.deepEqual(twilio.projects, ['Nemulo']);
+  assert.equal(twilio.loginUrl, 'https://console.twilio.com/');
+  const [sid, token] = twilio.customFields!;
+  assert.equal(sid.type, 'text');
+  assert.equal(sid.env, 'TWILIO_ACCOUNT_SID');
+  assert.equal(token.type, 'hidden');
+  assert.equal(token.role, 'token');
+  assert.equal(token.environment, 'producción');
+  assert.equal(token.link, 'https://console.twilio.com/');
+  assert.equal(new Date(token.expiresAt!).getDate(), 30);
+  assert.equal(created.find(e => e.label === 'Notas sueltas')!.folder, undefined);
+
+  // La estructura marca lo que falta por rellenar y sigue sin llevar valores.
+  const st = JSON.parse(text(await callTool(s.api, 'keyping_get_structure', { folder: 'Nemulo/Servicios' })));
+  const card = st.cards.find((c: any) => c.label === 'Twilio');
+  assert.deepEqual(card.credentials.map((c: any) => c.missingValue), [true, true]);
+  assert.equal(card.hasPassword, undefined);
+  const metaCard = JSON.parse(text(await callTool(s.api, 'keyping_get_structure', {}))).cards.find((c: any) => c.label === 'Meta');
+  assert.ok(metaCard.credentials.every((c: any) => c.missingValue === undefined));
+
+  // Mientras no tengan valor no entran en «Copiar .env» (no se generan líneas vacías).
+  const vars = JSON.parse(text(await callTool(s.api, 'keyping_env_variables', { project: 'Nemulo' })));
+  assert.equal(vars.variables.some((v: any) => v.name === 'TWILIO_AUTH_TOKEN'), false);
+
+  // Repetir la misma petición no duplica nada ni pregunta.
+  const again = JSON.parse(text(await callTool(s.api, 'keyping_create_cards', { cards: NEW_CARDS })));
+  assert.deepEqual(again.created, []);
+  assert.deepEqual(again.skipped, ['Twilio', 'Anthropic', 'Notas sueltas']);
+  assert.equal(s.asked.length, 1);
+});
+
+test('MCP crear fichas: no admite valores y valida todo antes de preguntar', async () => {
+  const s = setup();
+  await seed(s.ops);
+  const before = JSON.stringify(s.data);
+  const withValue = await callTool(s.api, 'keyping_create_cards', { cards: [{ label: 'X', credentials: [{ name: 'Token', value: 'sk-ficticio' }] }] });
+  assert.equal(withValue.isError, true);
+  assert.match(text(withValue), /unknown property "value"/);
+  const cardValue = await callTool(s.api, 'keyping_create_cards', { cards: [{ label: 'X', password: 'Pass-ficticia' }] });
+  assert.match(text(cardValue), /unknown property "password"/);
+  const badEnv = await callTool(s.api, 'keyping_create_cards', { cards: [{ label: 'X' }, { label: 'Y', credentials: [{ name: 'k', env: '1-mal' }] }] });
+  assert.match(text(badEnv), /card 2 \("Y"\): invalid-env-name/);
+  assert.match(text(await callTool(s.api, 'keyping_create_cards', { cards: [{ label: 'X', expires: '2027-02-30' }] })), /invalid date/);
+  assert.match(text(await callTool(s.api, 'keyping_create_cards', { cards: [{ label: 'X', site: 'javascript:alert(1)' }] })), /invalid-url/);
+  assert.match(text(await callTool(s.api, 'keyping_create_cards', { cards: [{ label: 'X', credentials: [{ name: 'k', role: 'clave' }] }] })), /invalid role/);
+  assert.match(text(await callTool(s.api, 'keyping_create_cards', { cards: [{ label: 'X' }, { label: 'x' }] })), /repeated/);
+  assert.match(text(await callTool(s.api, 'keyping_create_cards', { cards: Array.from({ length: 51 }, (_, i) => ({ label: `F${i}` })) })), /at most 50/);
+  assert.equal(s.asked.length, 0, 'nada inválido llega al cuadro');
+  assert.equal(JSON.stringify(s.data), before);
+
+  const denied = setup(false);
+  await seed(denied.ops);
+  const snap = JSON.stringify(denied.data);
+  const no = await callTool(denied.api, 'keyping_create_cards', { cards: NEW_CARDS });
+  assert.match(text(no), /declined/);
+  assert.equal(JSON.stringify(denied.data), snap, 'si se rechaza, no se crea nada');
 });
