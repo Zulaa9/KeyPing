@@ -1416,7 +1416,10 @@ function mcpClientConfig() {
   const args = [MCP_BRIDGE_FLAG, '--data-dir', dataDir()];
   // Sin empaquetar, el ejecutable es Electron y necesita la carpeta de la app.
   if (!app.isPackaged) args.unshift(app.getAppPath());
-  return { command: process.execPath, args, env: {} as Record<string, string> };
+  // En un AppImage, execPath es el montaje temporal (/tmp/.mount_…), que cambia en cada arranque: se usa la
+  // ruta del propio .AppImage, que admite los mismos argumentos.
+  const appImage = process.platform === 'linux' && app.isPackaged ? process.env['APPIMAGE'] : undefined;
+  return { command: appImage || process.execPath, args, env: {} as Record<string, string> };
 }
 
 async function mcpStatus() {
