@@ -182,8 +182,11 @@ export const MCP_INSTRUCTIONS = 'KeyPing is the user\'s local password and API k
 // Vista sin valores
 // ---------------------------------------------------------------------------------------------------------------
 
+/** Fecha del calendario local (las caducidades se guardan como inicio del día local, también al crearlas por MCP). */
 function day(ms: number | undefined): string | undefined {
-  return ms ? new Date(ms).toISOString().slice(0, 10) : undefined;
+  if (!ms) return undefined;
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
 function hostOf(url: string | undefined): string | undefined {

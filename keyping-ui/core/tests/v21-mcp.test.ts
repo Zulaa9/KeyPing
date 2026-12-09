@@ -69,7 +69,8 @@ test('MCP: la estructura y las variables nunca llevan valores, usuarios ni corre
   assert.equal(card.site, 'business.facebook.com');
   assert.equal(card.hasEmail, true);
   assert.deepEqual(card.credentials.map((c: any) => c.env ?? null), ['WHATSAPP_TOKEN', 'WHATSAPP_PHONE_NUMBER_ID', null]);
-  assert.equal(card.expires, new Date(1_900_000_000_000).toISOString().slice(0, 10));
+  const d = new Date(1_900_000_000_000);
+  assert.equal(card.expires, `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
   assert.deepEqual(parsed.projects, [{ name: 'Nemulo', cards: 1, environments: ['producción', 'pruebas'] }]);
 
   const vars = JSON.parse(text(env));
@@ -205,6 +206,7 @@ test('MCP crear fichas: un solo cuadro, todas vacías y Claude ve qué valores f
   const st = JSON.parse(text(await callTool(s.api, 'keyping_get_structure', { folder: 'Nemulo/Servicios' })));
   const card = st.cards.find((c: any) => c.label === 'Twilio');
   assert.deepEqual(card.credentials.map((c: any) => c.missingValue), [true, true]);
+  assert.equal(card.credentials[1].expires, '2027-06-30', 'la fecha pedida vuelve igual (sin desfase por zona horaria)');
   assert.equal(card.hasPassword, undefined);
   const metaCard = JSON.parse(text(await callTool(s.api, 'keyping_get_structure', {}))).cards.find((c: any) => c.label === 'Meta');
   assert.ok(metaCard.credentials.every((c: any) => c.missingValue === undefined));
