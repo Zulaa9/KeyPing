@@ -133,7 +133,9 @@ export function clampExportIterations(value: number | undefined): number {
 type ExportKdf = { iterations?: number; kdf?: typeof KDF_ARGON2ID; argon2?: Argon2Params };
 
 function exportKey(password: string, salt: Uint8Array, kdf: ExportKdf, crypto: CryptoProvider): Promise<Uint8Array> {
-  if (kdf.kdf === KDF_ARGON2ID && kdf.argon2) return argon2idKeyAsync(password, salt, kdf.argon2, 32);
+  if (kdf.kdf === KDF_ARGON2ID && kdf.argon2) {
+    return crypto.argon2id ? crypto.argon2id(password, salt, kdf.argon2, 32) : argon2idKeyAsync(password, salt, kdf.argon2, 32);
+  }
   return crypto.pbkdf2(password, salt, clampExportIterations(kdf.iterations), 32, 'sha256');
 }
 
