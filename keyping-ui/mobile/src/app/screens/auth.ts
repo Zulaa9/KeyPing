@@ -26,8 +26,12 @@ import { webCrypto } from '../../../../core/web-crypto';
         <form (ngSubmit)="restore()" class="stack">
           <label class="field">
             <span>{{ i18n.t('restore.password') }}</span>
-            <input id="restore-pwd" type="password" name="rpwd" [(ngModel)]="pwd" autocomplete="off" autocapitalize="off"
-              spellcheck="false" [disabled]="busy()">
+            <div class="input-row">
+              <input id="restore-pwd" [type]="show() ? 'text' : 'password'" name="rpwd" [(ngModel)]="pwd" autocomplete="off" autocapitalize="off"
+                spellcheck="false" [disabled]="busy()">
+              <button type="button" class="icon-btn" (click)="show.set(!show())" [attr.aria-label]="i18n.t(show() ? 'common.hide' : 'common.show')">
+                <kp-icon [name]="show() ? 'eyeOff' : 'eye'"/></button>
+            </div>
           </label>
           <p class="hint">{{ i18n.t('restore.passwordHint') }}</p>
           <button class="btn primary big" type="submit" [disabled]="busy() || !pwd">
