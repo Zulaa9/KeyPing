@@ -142,7 +142,7 @@
     "@capacitor/cli": "8.6.0",
     "@capacitor/core": "8.6.0",
     "@capacitor/ios": "8.6.0",
-    "@types/jasmine": "~5.1.0",
+    "@types/jasmine": "~7.0.0",
     "@types/node": "^22.5.0",
     "concurrently": "^9.2.1",
     "cross-env": "^10.1.0",
