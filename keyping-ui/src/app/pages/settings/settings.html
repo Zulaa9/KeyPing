@@ -33,30 +33,46 @@
         <div class="form-grid">
           <label class="field">
             <span class="label">{{ 'settings.master.current' | t }}</span>
-            <input type="password" [(ngModel)]="masterForm.current" [placeholder]="'settings.master.currentPlaceholder' | t" />
+            <span class="kp-reveal">
+              <input #mCurrent type="password" [(ngModel)]="masterForm.current" [placeholder]="'settings.master.currentPlaceholder' | t" [disabled]="masterBusy" />
+              <kp-reveal [for]="mCurrent" />
+            </span>
           </label>
           <label class="field">
             <span class="label">{{ 'settings.master.new' | t }}</span>
+            <span class="kp-reveal">
             <input
+              #mNext
               type="password"
+              [disabled]="masterBusy"
               [(ngModel)]="masterForm.next"
               [placeholder]="'settings.master.newPlaceholder' | t"
               (input)="masterMessage = undefined"
             />
+              <kp-reveal [for]="mNext" />
+            </span>
           </label>
           <label class="field">
             <span class="label">{{ 'settings.master.confirm' | t }}</span>
+            <span class="kp-reveal">
             <input
+              #mConfirm
               type="password"
+              [disabled]="masterBusy"
               [(ngModel)]="masterForm.confirm"
               [placeholder]="'settings.master.confirmPlaceholder' | t"
               (input)="masterMessage = undefined"
             />
+              <kp-reveal [for]="mConfirm" />
+            </span>
           </label>
         </div>
         <div class="block-actions">
           <span class="muted tiny">{{ 'settings.master.note' | t }}</span>
-          <button type="button" class="btn primary" (click)="onUpdateMaster()">{{ 'settings.master.action' | t }}</button>
+          <button type="button" class="btn primary" (click)="onUpdateMaster()" [disabled]="masterBusy" [attr.aria-busy]="masterBusy">
+            <span class="kp-spinner" *ngIf="masterBusy" aria-hidden="true"></span>
+            {{ (masterBusy ? 'settings.master.busy' : 'settings.master.action') | t }}
+          </button>
         </div>
         <div class="inline-alert" *ngIf="masterMessage" [ngClass]="masterMessage.type">
           {{ renderMsg(masterMessage) }}
@@ -463,14 +479,22 @@
 
         <div class="field" *ngIf="importSource === 'master'">
           <span class="label">{{ 'settings.import.masterLabel' | t }}</span>
+          <span class="kp-reveal">
           <input
+            #impPwd
             type="password"
+            [disabled]="importUnlockBusy"
             [(ngModel)]="importPassword"
             [placeholder]="'settings.import.masterPlaceholder' | t"
             (input)="importPasswordError = undefined"
           />
+            <kp-reveal [for]="impPwd" />
+          </span>
           <div class="field-error field-error-inline" *ngIf="importPasswordError">{{ importPasswordError }}</div>
-          <button type="button" class="btn ghost tiny" (click)="onUnlockImport()">{{ 'settings.import.unlock' | t }}</button>
+          <button type="button" class="btn ghost tiny" (click)="onUnlockImport()" [disabled]="importUnlockBusy" [attr.aria-busy]="importUnlockBusy">
+            <span class="kp-spinner" *ngIf="importUnlockBusy" aria-hidden="true"></span>
+            {{ (importUnlockBusy ? 'settings.import.unlocking' : 'settings.import.unlock') | t }}
+          </button>
         </div>
 
         <div class="merge-preview" *ngIf="importMode === 'merge'">
@@ -558,17 +582,26 @@
     <p class="muted small">{{ 'settings.export.modal.subtitle' | t }}</p>
     <div class="field">
       <span class="label">{{ 'settings.export.modal.label' | t }}</span>
+      <span class="kp-reveal">
       <input
+        #expPwd
         type="password"
+        [disabled]="exportBusy"
+        (keydown.enter)="confirmExport()"
         [(ngModel)]="exportModal.password"
         [placeholder]="'settings.export.modal.placeholder' | t"
         (input)="exportModal.error = ''"
       />
+        <kp-reveal [for]="expPwd" />
+      </span>
       <div class="field-error" *ngIf="exportModal.error">{{ exportModal.error }}</div>
     </div>
     <div class="modal-actions">
-      <button type="button" class="btn ghost" (click)="closeExportModal()">{{ 'settings.actions.cancel' | t }}</button>
-      <button type="button" class="btn primary" (click)="confirmExport()" [disabled]="exporting">{{ 'settings.export.modal.confirm' | t }}</button>
+      <button type="button" class="btn ghost" (click)="closeExportModal()" [disabled]="exportBusy">{{ 'settings.actions.cancel' | t }}</button>
+      <button type="button" class="btn primary" (click)="confirmExport()" [disabled]="exporting || exportBusy" [attr.aria-busy]="exportBusy">
+        <span class="kp-spinner" *ngIf="exportBusy" aria-hidden="true"></span>
+        {{ (exportBusy ? 'settings.export.modal.busy' : 'settings.export.modal.confirm') | t }}
+      </button>
     </div>
   </div>
 </div>

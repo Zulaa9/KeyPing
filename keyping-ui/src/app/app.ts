@@ -4,6 +4,7 @@ import { HeaderComponent } from './components/header/header';
 import { FormsModule } from '@angular/forms';
 import { NgClass, NgFor, NgIf, NgStyle, NgSwitch, NgSwitchCase } from '@angular/common';
 import { MasterLockService, MasterState } from './core/master-lock.service';
+import { RevealToggleComponent } from './components/reveal-toggle/reveal-toggle';
 import { TranslatePipe } from './core/translate.pipe';
 import { I18nService } from './core/i18n.service';
 import { ElectronService } from './core/electron.service';
@@ -23,7 +24,7 @@ type OnboardingPlacement = 'right' | 'bottom' | 'bottom-right' | 'left' | 'cente
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [HeaderComponent, FormsModule, NgIf, NgFor, TranslatePipe, NgSwitch, NgSwitchCase, NgStyle, NgClass, UpdateBannerComponent],
+  imports: [HeaderComponent, FormsModule, NgIf, NgFor, TranslatePipe, NgSwitch, NgSwitchCase, NgStyle, NgClass, UpdateBannerComponent, RevealToggleComponent],
   templateUrl: './app.html'
 })
 export class AppComponent implements OnInit, OnDestroy {
@@ -37,6 +38,9 @@ export class AppComponent implements OnInit, OnDestroy {
   setupImportFileName = '';
   setupImportRaw = '';
   setupBusy = false;
+  /** Esperas de la contraseña maestra: la clave se deriva con Argon2id y tarda uno o varios segundos. */
+  unlockBusy = false;
+  createBusy = false;
   masterError: { key: string; params?: Record<string, string | number> } | null = null;
   masterCooldownLabel: { key: string; params?: Record<string, string | number> } | null = null;
   private cooldownTimer?: any;
@@ -312,11 +316,18 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async onUnlock(): Promise<void> {
+    if (this.unlockBusy || !this.masterPassword) return;
     this.masterError = null;
     this.masterCooldownLabel = null;
     clearInterval(this.cooldownTimer);
 
-    const ok = await this.master.unlock(this.masterPassword);
+    this.unlockBusy = true;
+    let ok = false;
+    try {
+      ok = await this.master.unlock(this.masterPassword);
+    } finally {
+      this.unlockBusy = false;
+    }
     if (!ok) {
       const reason = this.master.lastAuthError?.reason;
       const dir = this.master.lastAuthError?.dataDir || '';
@@ -366,6 +377,8 @@ export class AppComponent implements OnInit, OnDestroy {
       this.masterError = { key: 'app.lock.mismatch' };
       return;
     }
+    if (this.createBusy) return;
+    this.createBusy = true;
     try {
       await this.master.setMaster(this.masterPassword);
       this.masterPassword = '';
@@ -380,6 +393,8 @@ export class AppComponent implements OnInit, OnDestroy {
         : reason === 'vault-unreadable'
           ? { key: 'app.lock.vaultUnreadable', params: { dir } }
           : { key: 'app.lock.setupFailed' };
+    } finally {
+      this.createBusy = false;
     }
   }
 
