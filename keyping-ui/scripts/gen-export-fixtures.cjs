@@ -21,7 +21,7 @@ async function main() {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keyping-fixtures-'));
   setDataDirForTests(tmp);
   try {
-    const { auth, key } = crypto.deriveNewAuth('Maestra-Ficticia-123');
+    const { auth, key } = await crypto.deriveNewAuth('Maestra-Ficticia-123');
     await crypto.commitAuth(auth);
     crypto.setSessionKey(key);
 
