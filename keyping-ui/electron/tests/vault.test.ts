@@ -52,7 +52,7 @@ import { atomicWriteFile, withVaultLock } from '../vault/fsutil';
 let dir = '';
 
 async function freshSession(password = 'correct horse battery'): Promise<Buffer> {
-  const { auth, key } = deriveNewAuth(password);
+  const { auth, key } = await deriveNewAuth(password);
   await commitAuth(auth);
   setSessionKey(key);
   return key;
@@ -303,7 +303,7 @@ test('pending vault from an interrupted password change is promoted when its aut
   await freshSession('old-password');
   await addPasswordToVault('Keep-Me-123', { label: 'Keep' });
   const vault = await loadVault();
-  const { auth, key } = deriveNewAuth('new-password');
+  const { auth, key } = await deriveNewAuth('new-password');
   await writePendingVault(vault, key);
   await commitAuth(auth);
   // Corte antes de renombrar: el vault principal sigue con la clave antigua.
@@ -317,7 +317,7 @@ test('pending vault from an interrupted password change is promoted when its aut
 test('pending vault whose auth never landed is discarded and the old vault keeps working', async () => {
   const oldKey = await freshSession('old-password');
   await addPasswordToVault('Keep-Me-123', { label: 'Keep' });
-  const { key } = deriveNewAuth('new-password');
+  const { key } = await deriveNewAuth('new-password');
   await writePendingVault(await loadVault(), key);
   assert.equal(await recoverPendingVault(oldKey), 'discarded');
   await assert.rejects(fs.access(pendingVaultPath()));
@@ -347,7 +347,7 @@ test('saving a vault never needs to read the previous one (no secrets in errors)
 });
 
 test('auth: las bóvedas nuevas usan Argon2id y las de PBKDF2 se siguen abriendo y piden migrarse', async () => {
-  const { auth, key } = deriveNewAuth('maestra argon');
+  const { auth, key } = await deriveNewAuth('maestra argon');
   assert.equal(auth.kdf, 'argon2id');
   assert.deepEqual(auth.argon2, { m: 65536, t: 2, p: 1 });
   await commitAuth(auth);
@@ -377,14 +377,14 @@ test('auth: las bóvedas nuevas usan Argon2id y las de PBKDF2 se siguen abriendo
 });
 
 test('auth: la clave anterior queda envuelta con la nueva y abre lo que se cifró con ella', async () => {
-  const first = deriveNewAuth('maestra uno');
+  const first = await deriveNewAuth('maestra uno');
   await commitAuth(first.auth);
   setSessionKey(first.key);
   const oldExport = encryptWithKey('{"entries":[]}', first.key);
   await fs.writeFile(path.join(dir, 'keyping-vault.kp.bak-1'), encryptWithKey('copia antigua', first.key));
   assert.deepEqual(await previousVaultKeys(), []);
 
-  const second = deriveNewAuth('maestra dos', [first.key]);
+  const second = await deriveNewAuth('maestra dos', [first.key]);
   assert.equal(second.auth.oldKeys?.length, 1);
   await commitAuth(second.auth);
   setSessionKey(second.key);

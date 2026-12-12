@@ -159,7 +159,11 @@ export class SettingsScreen {
         <p class="muted small">{{ i18n.t('exp.passwordLead') }}</p>
         <label class="field">
           <span>{{ i18n.t('exp.password') }}</span>
-          <input id="export-pwd" type="password" name="pwd" [(ngModel)]="pwd" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <div class="input-row">
+            <input id="export-pwd" [type]="show() ? 'text' : 'password'" name="pwd" [(ngModel)]="pwd" autocomplete="off" autocapitalize="off" spellcheck="false" [disabled]="busy()">
+            <button type="button" class="icon-btn" (click)="show.set(!show())" [attr.aria-label]="i18n.t(show() ? 'common.hide' : 'common.show')">
+              <kp-icon [name]="show() ? 'eyeOff' : 'eye'"/></button>
+          </div>
         </label>
         <label class="toggle row-toggle"><input id="export-history" type="checkbox" name="history" [(ngModel)]="history">{{ i18n.t('exp.history') }}</label>
         @if (error()) { <p class="msg error" role="alert">{{ error() }}</p> }
@@ -175,6 +179,7 @@ export class SettingsScreen {
   </main>`
 })
 export class ExportScreen implements OnDestroy {
+  readonly show = signal(false);
   readonly i18n = inject(I18n);
   readonly nav = inject(Nav);
   private readonly store = inject(VaultStore);
@@ -243,7 +248,11 @@ type Item = { idx: number; label: string; named: boolean; sub: string; reason: R
         <form class="stack" (ngSubmit)="open()">
           <label class="field">
             <span>{{ i18n.t('imp.password') }}</span>
-            <input id="import-pwd" type="password" name="pwd" [(ngModel)]="pwd" autocomplete="off" autocapitalize="off" spellcheck="false">
+            <div class="input-row">
+              <input id="import-pwd" [type]="show() ? 'text' : 'password'" name="pwd" [(ngModel)]="pwd" autocomplete="off" autocapitalize="off" spellcheck="false" [disabled]="busy()">
+              <button type="button" class="icon-btn" (click)="show.set(!show())" [attr.aria-label]="i18n.t(show() ? 'common.hide' : 'common.show')">
+                <kp-icon [name]="show() ? 'eyeOff' : 'eye'"/></button>
+            </div>
           </label>
           <p class="muted small">{{ i18n.t('imp.passwordLead') }}</p>
           <button class="btn primary big" type="submit" [disabled]="busy() || !pwd">
@@ -289,6 +298,7 @@ type Item = { idx: number; label: string; named: boolean; sub: string; reason: R
   </main>`
 })
 export class ImportScreen implements OnDestroy {
+  readonly show = signal(false);
   readonly i18n = inject(I18n);
   readonly nav = inject(Nav);
   private readonly store = inject(VaultStore);

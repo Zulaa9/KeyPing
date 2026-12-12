@@ -51,7 +51,7 @@ export async function withDesktopVault<T>(fn: (d: ReturnType<typeof desktop>) =>
   const dir = mkdtempSync(path.join(os.tmpdir(), 'keyping-core-'));
   d.paths.setDataDirForTests(dir);
   try {
-    const { auth, key } = d.crypto.deriveNewAuth('Maestra-Escritorio-1');
+    const { auth, key } = await d.crypto.deriveNewAuth('Maestra-Escritorio-1');
     await d.crypto.commitAuth(auth);
     d.crypto.setSessionKey(key);
     return await fn(d);

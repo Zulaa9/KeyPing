@@ -120,6 +120,9 @@ export function argon2idKey(password: string, salt: Uint8Array, params: Argon2Pa
 
 /** Igual que argon2idKey, pero cede el hilo cada pocos milisegundos para que la interfaz no se congele. */
 export async function argon2idKeyAsync(password: string, salt: Uint8Array, params: Argon2Params, length = 32): Promise<Uint8Array> {
+  // El cálculo ocupa el hilo (los «ticks» de la librería son microtareas y no dejan pintar). Se cede antes un
+  // momento real para que la interfaz llegue a mostrar «Comprobando…» antes de quedarse esperando.
+  await new Promise<void>(resolve => setTimeout(resolve, 32));
   const pwd = utf8Encode(password);
   try {
     return await argon2idAsync(pwd, salt, { m: params.m, t: params.t, p: params.p, dkLen: length, asyncTick: 40 });

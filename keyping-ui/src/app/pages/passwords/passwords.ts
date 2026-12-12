@@ -15,6 +15,7 @@ import {
 } from '../../core/electron.service';
 import { PasswordCountService } from '../../core/password-count.service';
 import { MasterLockService } from '../../core/master-lock.service';
+import { RevealToggleComponent } from '../../components/reveal-toggle/reveal-toggle';
 import { TranslatePipe } from '../../core/translate.pipe';
 import { I18nService } from '../../core/i18n.service';
 import { SERVICE_ICON_REGISTRY } from '../../core/icons/icon-registry';
@@ -85,7 +86,7 @@ const SORT_KEY = 'keyping.sort';
 @Component({
   selector: 'app-passwords',
   standalone: true,
-  imports: [NgFor, NgIf, NgClass, NgStyle, FormsModule, TranslatePipe, ComboboxComponent, EntryFormComponent],
+  imports: [NgFor, NgIf, NgClass, NgStyle, FormsModule, TranslatePipe, ComboboxComponent, EntryFormComponent, RevealToggleComponent],
   templateUrl: './passwords.html',
   styleUrls: ['./passwords.scss']
 })

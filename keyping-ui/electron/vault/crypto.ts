@@ -2,7 +2,8 @@ import { randomBytes, pbkdf2Sync, createCipheriv, createDecipheriv, createHmac, 
 import { promises as fs } from 'fs';
 import { dataFile } from './paths';
 import { atomicWriteFile, fileExists } from './fsutil';
-import { KDF_ARGON2ID, argon2idKey, isNewerAuthFile, newVaultArgon2, parseArgon2Params, type Argon2Params } from '../../core/kdf';
+import { argon2idKeyOffThread } from './argon2-runner';
+import { KDF_ARGON2ID, isNewerAuthFile, newVaultArgon2, parseArgon2Params, type Argon2Params } from '../../core/kdf';
 
 // kp-auth.json: replaces kp-master.key. Stores password-derived key verification data.
 // kp-master.key: legacy (<= 1.0.x), kept only for one-time migration on first unlock after upgrade.
@@ -173,10 +174,10 @@ function checkValid(key: Buffer, checkHex: string): boolean {
   }
 }
 
-function deriveAuthKey(password: string, auth: AuthFileData): Buffer {
+async function deriveAuthKey(password: string, auth: AuthFileData): Promise<Buffer> {
   const salt = Buffer.from(auth.salt, 'hex');
   if (auth.kdf === KDF_ARGON2ID && auth.argon2) {
-    const raw = argon2idKey(password, salt, auth.argon2, KEY_LEN);
+    const raw = await argon2idKeyOffThread(password, salt, auth.argon2, KEY_LEN);
     const key = Buffer.from(raw);
     raw.fill(0);
     return key;
@@ -192,7 +193,7 @@ function deriveAuthKey(password: string, auth: AuthFileData): Buffer {
 export async function verifyPasswordAndDeriveKey(password: string): Promise<Buffer | null> {
   const auth = await loadAuthFile();
   if (!auth) return null;
-  const key = deriveAuthKey(password, auth);
+  const key = await deriveAuthKey(password, auth);
   if (checkValid(key, auth.check)) {
     return key;
   }
@@ -205,11 +206,11 @@ export async function verifyPasswordAndDeriveKey(password: string): Promise<Buff
  * Callers persist the auth record only after the vault encrypted with `key` is safely on disk
  * (two-phase commit used by setup, rotation and legacy migration).
  */
-export function deriveNewAuth(password: string, previousKeys: Buffer[] = []): { auth: AuthFileData; key: Buffer } {
+export async function deriveNewAuth(password: string, previousKeys: Buffer[] = []): Promise<{ auth: AuthFileData; key: Buffer }> {
   const salt = randomBytes(32);
   const argon2 = newVaultArgon2();
   const auth: AuthFileData = { salt: salt.toString('hex'), iterations: AUTH_PBKDF2_ITER, check: '', kdf: KDF_ARGON2ID, argon2 };
-  const key = deriveAuthKey(password, auth);
+  const key = await deriveAuthKey(password, auth);
   auth.check = makeCheck(key);
   // Las claves anteriores viajan en el mismo archivo (una sola escritura atómica), cifradas con la nueva.
   const wrapped = previousKeys.slice(0, MAX_OLD_KEYS).map(k => encryptWithKey(k.toString('hex'), key).toString('hex'));
@@ -267,7 +268,7 @@ export async function commitAuth(auth: AuthFileData): Promise<void> {
  * Only for a fresh install (no vault on disk).
  */
 export async function setupMasterPassword(password: string): Promise<void> {
-  const { auth, key } = deriveNewAuth(password);
+  const { auth, key } = await deriveNewAuth(password);
   await saveAuthFile(auth);
   setSessionKey(key);
   key.fill(0);

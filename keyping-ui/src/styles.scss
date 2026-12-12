@@ -38,3 +38,64 @@ body{margin:0;background:var(--bg);color:var(--text);font-family:Inter,system-ui
   p { margin: 0; flex: 1 1 320px; line-height: 1.45; }
   .unlock-notice-actions { display: flex; gap: 8px; }
 }
+
+/* Campo de contraseña con botón de ojo (kp-reveal). El input ocupa todo el ancho y deja sitio al botón. */
+.kp-reveal {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+.kp-reveal > input {
+  width: 100%;
+  padding-right: 40px !important;
+}
+.kp-reveal kp-reveal {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  display: flex;
+}
+.kp-eye {
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.kp-eye:hover:not(:disabled),
+.kp-eye:focus-visible { color: var(--text); background: rgba(255, 255, 255, 0.06); outline: none; }
+.kp-eye:focus-visible { box-shadow: 0 0 0 2px rgba(74, 163, 255, 0.5); }
+.kp-eye:disabled { opacity: 0.5; cursor: default; }
+.kp-eye svg { width: 18px; height: 18px; }
+
+/* Indicador de «trabajando» para las esperas de la contraseña maestra (derivación de la clave). */
+.kp-spinner {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  animation: kp-spin 0.7s linear infinite;
+  vertical-align: -3px;
+}
+.kp-busy-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+@keyframes kp-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .kp-spinner { animation-duration: 1.6s; }
+}

@@ -277,7 +277,7 @@ export class KeypingService {
   private async deriveNewAuth(password: string, previousKeys: Uint8Array[] = []): Promise<{ auth: AuthRecord; key: Uint8Array }> {
     const salt = this.crypto.randomBytes(32);
     const argon2 = newVaultArgon2();
-    const key = await argon2idKeyAsync(password, salt, argon2, KEY_LEN);
+    const key = await this.argon2(password, salt, argon2);
     const iv = this.crypto.randomBytes(IV_LEN);
     const { ciphertext, tag } = await this.crypto.aesGcmEncrypt(key, iv, utf8Encode(VERIFY_TEXT));
     const check = toHex(concatBytes(iv, tag, ciphertext));
@@ -290,11 +290,17 @@ export class KeypingService {
     return { auth, key };
   }
 
+  private argon2(password: string, salt: Uint8Array, params: Argon2Params): Promise<Uint8Array> {
+    return this.crypto.argon2id
+      ? this.crypto.argon2id(password, salt, params, KEY_LEN)
+      : argon2idKeyAsync(password, salt, params, KEY_LEN);
+  }
+
   private async verifyAndDerive(password: string): Promise<Uint8Array | null> {
     const auth = await this.loadAuth();
     if (!auth) return null;
     const key = auth.kdf === KDF_ARGON2ID && auth.argon2
-      ? await argon2idKeyAsync(password, fromHex(auth.salt), auth.argon2, KEY_LEN)
+      ? await this.argon2(password, fromHex(auth.salt), auth.argon2)
       : await this.crypto.pbkdf2(password, fromHex(auth.salt), auth.iterations, KEY_LEN, 'sha512');
     try {
       const check = fromHex(auth.check);

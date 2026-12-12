@@ -104,17 +104,24 @@
             <span>{{ 'app.lock.enterLabel' | t }}</span>
             <div class="input-with-arrow">
               <input
+                #unlockPwd
                 type="password"
                 [(ngModel)]="masterPassword"
                 name="masterPassword"
                 autocomplete="current-password"
                 required
+                [readonly]="unlockBusy"
               />
+              <kp-reveal class="unlock-eye" [for]="unlockPwd" [disabled]="unlockBusy" />
               <button
                 type="submit"
                 aria-label="{{ 'app.lock.btnUnlock' | t }}"
                 class="arrow-btn"
+                [disabled]="unlockBusy"
+                [attr.aria-busy]="unlockBusy"
               >
+                <span class="kp-spinner" *ngIf="unlockBusy; else arrowIcon" aria-hidden="true"></span>
+                <ng-template #arrowIcon>
                 <svg viewBox="0 0 24 24" focusable="false">
                   <path
                     d="M5 12h14m-5-5l5 5-5 5"
@@ -125,9 +132,13 @@
                     fill="none"
                   />
                 </svg>
+                </ng-template>
               </button>
             </div>
           </label>
+          <p class="kp-busy-note" role="status" *ngIf="unlockBusy">
+            <span class="kp-spinner" aria-hidden="true"></span>{{ 'app.lock.busy' | t }}
+          </p>
 
           <div class="lock-actions">
             <div class="lock-feedback" *ngIf="masterError">
@@ -200,14 +211,18 @@
 
               <label class="password-field">
                 <span>{{ 'app.restore.password' | t }}</span>
-                <input
-                  type="password"
-                  [(ngModel)]="masterPassword"
-                  name="restorePassword"
-                  autocomplete="off"
-                  required
-                  [disabled]="setupBusy"
-                />
+                <span class="kp-reveal">
+                  <input
+                    #restorePwd
+                    type="password"
+                    [(ngModel)]="masterPassword"
+                    name="restorePassword"
+                    autocomplete="off"
+                    required
+                    [disabled]="setupBusy"
+                  />
+                  <kp-reveal [for]="restorePwd" [disabled]="setupBusy" />
+                </span>
                 <span class="muted small restore-hint">{{ 'app.restore.passwordHint' | t }}</span>
               </label>
 
@@ -221,6 +236,7 @@
                   class="btn primary full-width"
                   [disabled]="setupBusy || !setupImportRaw || !masterPassword"
                 >
+                  <span class="kp-spinner" *ngIf="setupBusy" aria-hidden="true"></span>
                   {{ (setupBusy ? 'app.restore.busy' : 'app.restore.submit') | t }}
                 </button>
                 <button type="button" class="btn ghost full-width" (click)="setSetupMode('new')" [disabled]="setupBusy">
@@ -241,24 +257,34 @@
             <div class="new-master-fields first-time-fields">
               <label class="password-field">
                 <span>{{ 'app.lock.masterLabel' | t }}</span>
-                <input
-                  type="password"
-                  [(ngModel)]="masterPassword"
-                  name="masterPassword"
-                  autocomplete="new-password"
-                  required
-                />
+                <span class="kp-reveal">
+                  <input
+                    #newPwd
+                    type="password"
+                    [(ngModel)]="masterPassword"
+                    name="masterPassword"
+                    autocomplete="new-password"
+                    required
+                    [disabled]="createBusy"
+                  />
+                  <kp-reveal [for]="newPwd" [disabled]="createBusy" />
+                </span>
               </label>
 
               <label class="password-field">
                 <span>{{ 'app.lock.confirmLabel' | t }}</span>
-                <input
-                  type="password"
-                  [(ngModel)]="masterPasswordConfirm"
-                  name="masterPasswordConfirm"
-                  autocomplete="new-password"
-                  required
-                />
+                <span class="kp-reveal">
+                  <input
+                    #newPwdConfirm
+                    type="password"
+                    [(ngModel)]="masterPasswordConfirm"
+                    name="masterPasswordConfirm"
+                    autocomplete="new-password"
+                    required
+                    [disabled]="createBusy"
+                  />
+                  <kp-reveal [for]="newPwdConfirm" [disabled]="createBusy" />
+                </span>
               </label>
             </div>
 
@@ -272,10 +298,11 @@
                 </div>
               </div>
 
-              <button type="submit" class="btn primary full-width">
-                {{ 'app.lock.btnCreate' | t }}
+              <button type="submit" class="btn primary full-width" [disabled]="createBusy" [attr.aria-busy]="createBusy">
+                <span class="kp-spinner" *ngIf="createBusy" aria-hidden="true"></span>
+                {{ (createBusy ? 'app.lock.creating' : 'app.lock.btnCreate') | t }}
               </button>
-              <button type="button" class="btn ghost full-width" (click)="setSetupMode('import')">
+              <button type="button" class="btn ghost full-width" (click)="setSetupMode('import')" [disabled]="createBusy">
                 {{ 'app.restore.cta' | t }}
               </button>
             </div>

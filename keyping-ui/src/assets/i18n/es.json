@@ -838,5 +838,13 @@
   "settings.mcp.copyDesktop": "Copiar para Claude Desktop",
   "settings.mcp.copyCode": "Copiar comando de Claude Code",
   "settings.mcp.copied": "Copiado. No contiene ningún secreto.",
-  "settings.mcp.storeNote": "Si mueves o actualizas KeyPing a otra carpeta, vuelve a copiar la configuración."
+  "settings.mcp.storeNote": "Si mueves o actualizas KeyPing a otra carpeta, vuelve a copiar la configuración.",
+  "reveal.show": "Mostrar contraseña",
+  "reveal.hide": "Ocultar contraseña",
+  "app.lock.busy": "Comprobando la contraseña y abriendo la bóveda…",
+  "app.lock.creating": "Creando la bóveda…",
+  "settings.master.busy": "Cambiando la contraseña…",
+  "settings.import.unlocking": "Comprobando…",
+  "settings.export.modal.busy": "Exportando…",
+  "env.busy": "Comprobando la contraseña…"
 }

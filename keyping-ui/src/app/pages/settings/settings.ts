@@ -7,6 +7,7 @@ import { MasterLockService } from '../../core/master-lock.service';
 import { PasswordCountService } from '../../core/password-count.service';
 import { I18nService } from '../../core/i18n.service';
 import { Subscription } from 'rxjs';
+import { RevealToggleComponent } from '../../components/reveal-toggle/reveal-toggle';
 import { TranslatePipe } from '../../core/translate.pipe';
 import { AppUpdateService } from '../../core/app-update.service';
 import { UpdatePreferences, UpdateState } from '../../core/update.types';
@@ -28,7 +29,7 @@ type TipRow = { label: string; from: string; to: string; tone: 'add' | 'remove' 
 @Component({
   selector: 'app-settings',
   standalone: true,
-  imports: [FormsModule, NgIf, NgFor, NgClass, NgStyle, TranslatePipe],
+  imports: [FormsModule, NgIf, NgFor, NgClass, NgStyle, TranslatePipe, RevealToggleComponent],
   templateUrl: './settings.html',
   styleUrls: ['./settings.scss']
 })
@@ -50,6 +51,10 @@ export class SettingsComponent implements OnInit, OnDestroy {
 
   exportMessage?: string;
   exporting = false;
+  /** Esperas de la contraseña maestra (derivación de la clave): botón desactivado e indicador visible. */
+  masterBusy = false;
+  exportBusy = false;
+  importUnlockBusy = false;
   exportModal = { visible: false, password: '', error: '' };
   exportIncludeHistory = true;
 
@@ -252,7 +257,14 @@ export class SettingsComponent implements OnInit, OnDestroy {
       return;
     }
 
-    const ok = await this.master.rotateMaster(current, next);
+    if (this.masterBusy) return;
+    this.masterBusy = true;
+    let ok = false;
+    try {
+      ok = await this.master.rotateMaster(current, next);
+    } finally {
+      this.masterBusy = false;
+    }
     if (!ok) {
       const reason = this.master.lastAuthError?.reason;
       this.masterMessage = {
@@ -405,19 +417,25 @@ export class SettingsComponent implements OnInit, OnDestroy {
   }
 
   async confirmExport(): Promise<void> {
+    if (this.exportBusy) return;
     if (!this.exportModal.password.trim()) {
       this.exportModal.error = this.t('settings.export.modal.errorRequired');
       return;
     }
-    const ok = !!(await window.keyping?.authVerify?.(this.exportModal.password.trim()));
-    if (!ok) {
-      this.exportModal.error = this.t('settings.export.modal.errorInvalid');
-      return;
-    }
+    this.exportBusy = true;
+    try {
+      const ok = !!(await window.keyping?.authVerify?.(this.exportModal.password.trim()));
+      if (!ok) {
+        this.exportModal.error = this.t('settings.export.modal.errorInvalid');
+        return;
+      }
 
-    this.exportModal.error = '';
-    await this.onExportVault(this.exportModal.password.trim(), this.exportIncludeHistory);
-    this.closeExportModal();
+      this.exportModal.error = '';
+      await this.onExportVault(this.exportModal.password.trim(), this.exportIncludeHistory);
+      this.closeExportModal();
+    } finally {
+      this.exportBusy = false;
+    }
   }
 
   onModeChange(): void {
@@ -500,7 +518,9 @@ export class SettingsComponent implements OnInit, OnDestroy {
       this.importPasswordError = this.t('settings.import.masterRequired');
       return;
     }
+    if (this.importUnlockBusy) return;
     this.importPasswordError = undefined;
+    this.importUnlockBusy = true;
     try {
       const parsed = await this.es.parseImport(this.rawImportText, this.importPassword);
       this.importEntries = parsed.entries || [];
@@ -516,6 +536,8 @@ export class SettingsComponent implements OnInit, OnDestroy {
       console.error('[settings] import unlock failed');
       this.importMessage = this.t(this.importErrorKey(err, 'settings.import.msg.unlockError'));
       this.importState = 'error';
+    } finally {
+      this.importUnlockBusy = false;
     }
   }
 

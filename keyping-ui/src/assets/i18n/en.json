@@ -838,5 +838,13 @@
   "settings.mcp.copyDesktop": "Copy for Claude Desktop",
   "settings.mcp.copyCode": "Copy Claude Code command",
   "settings.mcp.copied": "Copied. It contains no secrets.",
-  "settings.mcp.storeNote": "If KeyPing moves to another folder, copy the configuration again."
+  "settings.mcp.storeNote": "If KeyPing moves to another folder, copy the configuration again.",
+  "reveal.show": "Show password",
+  "reveal.hide": "Hide password",
+  "app.lock.busy": "Checking the password and opening the vault…",
+  "app.lock.creating": "Creating the vault…",
+  "settings.master.busy": "Changing the password…",
+  "settings.import.unlocking": "Checking…",
+  "settings.export.modal.busy": "Exporting…",
+  "env.busy": "Checking the password…"
 }

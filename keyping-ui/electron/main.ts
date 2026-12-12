@@ -587,7 +587,7 @@ async function migrateFromLegacyKey(password: string, legacyCheck: LegacyCheck):
       legacyKey.fill(0);
     }
 
-    const { auth, key } = deriveNewAuth(password);
+    const { auth, key } = await deriveNewAuth(password);
     try {
       if (vaultExists) await writePendingVault(legacyVault, key);
       await commitAuth(auth);
@@ -782,7 +782,7 @@ async function rekeyVault(currentKey: Buffer, password: string): Promise<boolean
     await withVaultLock(async () => {
       const exists = await vaultFileExists();
       const vault = exists ? await loadVault() : null; // ilegible -> aborta sin tocar nada
-      const { auth, key } = deriveNewAuth(password, previous);
+      const { auth, key } = await deriveNewAuth(password, previous);
       try {
         if (vault) await writePendingVault(vault, key);
         await commitAuth(auth);

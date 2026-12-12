@@ -141,7 +141,7 @@
     border: none;
     background: transparent;
     color: #e5e7eb;
-    padding: 12px 42px 12px 14px;
+    padding: 12px 82px 12px 14px;
     font-size: 1rem;
 
     &:focus {
@@ -170,6 +170,18 @@
     justify-content: center;
     cursor: pointer;
     padding: 0;
+  }
+
+  .input-with-arrow .unlock-eye {
+    position: absolute;
+    top: 50%;
+    right: 44px;
+    transform: translateY(-50%);
+    display: flex;
+  }
+
+  .arrow-btn:disabled {
+    cursor: default;
   }
 
   .arrow-btn:hover,
